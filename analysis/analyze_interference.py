@@ -8,6 +8,7 @@ import json
 import os
 import glob
 import gzip
+import zlib
 import logging
 import numpy as np
 import argparse
@@ -104,12 +105,14 @@ class Event:
 
 
 @timer
-def read_events_from_pfw(filepath: str) -> Dict[str, List[Event]]:
+def read_events_from_pfw(filepath: str, skip_first_last_step: bool = True, warmup_steps: int = 2) -> Dict[str, List[Event]]:
     """
     Read PFW file and extract events based on EVENT_MAPPINGS configuration.
 
     Args:
         filepath: Path to the PFW file (.pfw or .pfw.gz)
+        skip_first_last_step: If True, exclude events from warmup and last steps
+        warmup_steps: Number of initial steps to skip (default: 2)
 
     Returns:
         Dictionary mapping event types to lists of Event objects
@@ -126,38 +129,118 @@ def read_events_from_pfw(filepath: str) -> Dict[str, List[Event]]:
             open_func = open
             mode = 'r'
 
-        with open_func(filepath, mode) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
+        if skip_first_last_step:
+            all_events = []
+            # Collect loop.iter start times to define step boundaries
+            loop_iter_starts = {}  # step -> ts
+
+            try:
+                with open_func(filepath, mode) as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            event_data = json.loads(line)
+                            if all(k in event_data for k in ['name', 'cat', 'ts', 'dur', 'pid', 'tid']):
+                                all_events.append(event_data)
+                            if (event_data.get('cat') == 'data_loader'
+                                    and event_data.get('name') == 'loop.iter'):
+                                step = event_data.get('args', {}).get('step')
+                                ts = event_data.get('ts', 0)
+                                if step is not None:
+                                    loop_iter_starts[step] = ts
+                        except json.JSONDecodeError:
+                            continue
+            except (EOFError, OSError, zlib.error) as e:
+                print(f"    Warning: partial read of '{os.path.basename(filepath)}': {e}")
+
+            # Build step boundaries from consecutive loop.iter starts
+            step_boundaries = {}
+            if loop_iter_starts:
+                sorted_steps = sorted(loop_iter_starts.keys())
+                for i, step in enumerate(sorted_steps):
+                    start = loop_iter_starts[step]
+                    if i + 1 < len(sorted_steps):
+                        end = loop_iter_starts[sorted_steps[i + 1]]
+                    else:
+                        end = max((e.get('ts', 0) + e.get('dur', 0)) for e in all_events) if all_events else start
+                    step_boundaries[step] = (start, end)
+
+            skip_ranges = []
+            if step_boundaries:
+                sorted_steps = sorted(step_boundaries.keys())
+                last_step = sorted_steps[-1]
+                skip_steps = set(sorted_steps[:warmup_steps])
+                skip_steps.add(last_step)
+                skip_ranges = [step_boundaries[s] for s in skip_steps if s in step_boundaries]
+
+            skipped = 0
+            for event_data in all_events:
+                ts = event_data.get('ts', 0)
+                dur = event_data.get('dur', 0)
+                event_mid = ts + dur / 2
+                in_skip = False
+                for (s_start, s_end) in skip_ranges:
+                    if s_start <= event_mid <= s_end:
+                        in_skip = True
+                        break
+                if in_skip:
+                    skipped += 1
                     continue
 
-                try:
-                    event_data = json.loads(line)
+                for event_type, matcher in EVENT_MAPPINGS.items():
+                    if matches_event(event_data, matcher):
+                        events_by_type[event_type].append(Event(
+                            name=event_data['name'],
+                            cat=event_data['cat'],
+                            ts=event_data['ts'],
+                            dur=event_data['dur'],
+                            pid=event_data['pid'],
+                            tid=event_data['tid']
+                        ))
+                        break
 
-                    # Skip events without required fields
-                    if not all(k in event_data for k in ['name', 'cat', 'ts', 'dur', 'pid', 'tid']):
+            if skip_ranges and step_boundaries:
+                skipped_list = sorted(skip_steps)
+                print(f"    Step filtering: skipped steps {skipped_list}, "
+                      f"removed {skipped} events")
+        else:
+            with open_func(filepath, mode) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
                         continue
 
-                    # Check each event type
-                    for event_type, matcher in EVENT_MAPPINGS.items():
-                        if matches_event(event_data, matcher):
-                            events_by_type[event_type].append(Event(
-                                name=event_data['name'],
-                                cat=event_data['cat'],
-                                ts=event_data['ts'],
-                                dur=event_data['dur'],
-                                pid=event_data['pid'],
-                                tid=event_data['tid']
-                            ))
-                            break  # Event matched, no need to check other types
+                    try:
+                        event_data = json.loads(line)
 
-                except json.JSONDecodeError:
-                    continue
+                        # Skip events without required fields
+                        if not all(k in event_data for k in ['name', 'cat', 'ts', 'dur', 'pid', 'tid']):
+                            continue
+
+                        # Check each event type
+                        for event_type, matcher in EVENT_MAPPINGS.items():
+                            if matches_event(event_data, matcher):
+                                events_by_type[event_type].append(Event(
+                                    name=event_data['name'],
+                                    cat=event_data['cat'],
+                                    ts=event_data['ts'],
+                                    dur=event_data['dur'],
+                                    pid=event_data['pid'],
+                                    tid=event_data['tid']
+                                ))
+                                break  # Event matched, no need to check other types
+
+                    except json.JSONDecodeError:
+                        continue
 
     except FileNotFoundError:
         print(f"Error: File '{filepath}' not found.")
         sys.exit(1)
+    except (EOFError, OSError, zlib.error) as e:
+        # Handle truncated/corrupted gzip files gracefully — use partial data
+        print(f"    Warning: partial read of '{os.path.basename(filepath)}': {e}")
     except Exception as e:
         print(f"Error reading file: {e}")
         sys.exit(1)
@@ -166,7 +249,7 @@ def read_events_from_pfw(filepath: str) -> Dict[str, List[Event]]:
 
 
 @timer
-def read_events_from_folder(folder_path: str, use_dask: bool = True, num_workers: Optional[int] = None) -> Dict[str, List[Event]]:
+def read_events_from_folder(folder_path: str, use_dask: bool = True, num_workers: Optional[int] = None, skip_first_last_step: bool = True, warmup_steps: int = 2) -> Dict[str, List[Event]]:
     """
     Read all PFW files from a folder and aggregate events.
     Uses Dask for parallel processing when available.
@@ -175,6 +258,8 @@ def read_events_from_folder(folder_path: str, use_dask: bool = True, num_workers
         folder_path: Path to folder containing .pfw or .pfw.gz files
         use_dask: Whether to use Dask for parallel processing (default: True)
         num_workers: Number of parallel workers to use (default: None = use all CPU cores)
+        skip_first_last_step: If True, exclude events from warmup and last steps
+        warmup_steps: Number of initial steps to skip (default: 2)
 
     Returns:
         Dictionary mapping event types to lists of Event objects
@@ -202,7 +287,7 @@ def read_events_from_folder(folder_path: str, use_dask: bool = True, num_workers
         print(f"Processing {len(all_files)} files in parallel using Dask ({num_workers} workers)...")
 
         # Create delayed tasks for each file
-        delayed_tasks = [delayed(read_events_from_pfw)(filepath) for filepath in all_files]
+        delayed_tasks = [delayed(read_events_from_pfw)(filepath, skip_first_last_step=skip_first_last_step, warmup_steps=warmup_steps) for filepath in all_files]
 
         # Use distributed scheduler if available, otherwise fall back to threads
         if DASK_DISTRIBUTED_AVAILABLE:
@@ -244,7 +329,7 @@ def read_events_from_folder(folder_path: str, use_dask: bool = True, num_workers
             print(f"Processing files sequentially...")
 
         for filepath in all_files:
-            events_dict = read_events_from_pfw(filepath)
+            events_dict = read_events_from_pfw(filepath, skip_first_last_step=skip_first_last_step, warmup_steps=warmup_steps)
             for event_type in get_event_types():
                 aggregated_events[event_type].extend(events_dict[event_type])
 

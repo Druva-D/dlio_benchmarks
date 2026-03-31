@@ -1,0 +1,38 @@
+
+model: 
+  name: resnet50
+  type: cnn
+
+framework: pytorch
+
+output:
+  log_level: INFO
+
+train: 
+  epochs: 1
+  communication: True 
+  compute: True
+  computation_time:
+    mean: 0.3304
+
+workflow:
+ generate_data: False
+ train: True
+
+dataset:
+  num_files_train: 1024
+  num_samples_per_file: 1251
+  record_length_bytes: 114660.07
+  record_length_bytes_resize: 150528
+  data_folder: new_data/resnet40
+  format: jpeg
+
+ 
+reader:
+ data_loader: synthetic
+ read_threads: 1
+ prefetch_size: 1
+ pin_memory: false
+ computation_threads: 1
+ batch_size: 200
+

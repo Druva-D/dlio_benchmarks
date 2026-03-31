@@ -44,6 +44,11 @@ LOADER_LABELS = {
     "synthetic": "synth",
 }
 
+# Per-batch sleep time (seconds) for synthetic and load_mem loaders.
+# Calibrate with: python scripts/calibrate_sleep.py <pytorch_run_dir>
+# Must be updated once per dataset/batch_size combination.
+DLIO_SLEEP_TIME = 5
+
 log_file_path = None
 
 
@@ -401,6 +406,9 @@ def main():
 
     mode = "slurm (sbatch)" if use_slurm else "local"
     log_output(f"Execution mode: {mode}")
+
+    os.environ["DLIO_SLEEP_TIME"] = str(DLIO_SLEEP_TIME)
+    log_output(f"DLIO_SLEEP_TIME={DLIO_SLEEP_TIME}")
 
     renamed_dirs = {}
 

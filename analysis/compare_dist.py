@@ -8,6 +8,7 @@ import json
 import os
 import glob
 import gzip
+import zlib
 import logging
 import numpy as np
 from scipy import stats
@@ -177,12 +178,15 @@ def load_cache(input_path: str, prefix: str) -> Optional[Dict[str, List[float]]]
         return None
 
 
-def read_pfw_file(filepath: str) -> Dict[str, List[float]]:
+def read_pfw_file(filepath: str, skip_first_last_step: bool = True, warmup_steps: int = 3) -> Dict[str, List[float]]:
     """
     Read PFW file (regular or gzipped) and extract durations based on EVENT_MAPPINGS configuration.
 
     Args:
         filepath: Path to the PFW file (.pfw or .pfw.gz)
+        skip_first_last_step: If True, exclude events from warmup and last steps.
+        warmup_steps: Number of initial steps to skip (default: 3, removes CUDA
+            warmup/autotuning from steps 1-3). Also always skips the last step.
 
     Returns:
         Dictionary mapping event types to duration lists (includes 'all' for all event durations)
@@ -200,40 +204,141 @@ def read_pfw_file(filepath: str) -> Dict[str, List[float]]:
             open_func = open
             mode = 'r'
 
-        with open_func(filepath, mode) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
+        # If skipping first/last step, we need to collect all events first,
+        # then filter by step boundaries from loop.iter timestamps.
+        if skip_first_last_step:
+            all_events = []
+            # Collect loop.iter start times to define step boundaries
+            # Step N spans from loop.iter[N].start to loop.iter[N+1].start
+            loop_iter_starts = {}  # step -> ts
 
-                try:
-                    event = json.loads(line)
+            try:
+                with open_func(filepath, mode) as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            event = json.loads(line)
+                            if 'dur' in event:
+                                all_events.append(event)
+                            if (event.get('cat') == 'data_loader'
+                                    and event.get('name') == 'loop.iter'):
+                                step = event.get('args', {}).get('step')
+                                ts = event.get('ts', 0)
+                                if step is not None:
+                                    loop_iter_starts[step] = ts
+                        except json.JSONDecodeError:
+                            continue
+            except (EOFError, OSError, zlib.error) as e:
+                print(f"    Warning: partial read of '{os.path.basename(filepath)}': {e}")
 
-                    # Collect all durations for total time
-                    if 'dur' in event:
-                        durations_by_type['all'].append(event['dur'])
+            # Build step boundaries: step N runs from its loop.iter start
+            # to the next step's loop.iter start (or end of trace for last step)
+            step_boundaries = {}
+            if loop_iter_starts:
+                sorted_steps = sorted(loop_iter_starts.keys())
+                for i, step in enumerate(sorted_steps):
+                    start = loop_iter_starts[step]
+                    if i + 1 < len(sorted_steps):
+                        end = loop_iter_starts[sorted_steps[i + 1]]
+                    else:
+                        # Last step: extend to max timestamp in all events
+                        end = max((e.get('ts', 0) + e.get('dur', 0)) for e in all_events) if all_events else start
+                    step_boundaries[step] = (start, end)
 
-                        # Store raw (cat, name) event for full-granularity analysis
-                        cat = event.get('cat', '')
-                        name = event.get('name', '')
-                        if cat and name:
-                            raw_key = f"raw::{cat}::{name}"
-                            if raw_key not in durations_by_type:
-                                durations_by_type[raw_key] = []
-                            durations_by_type[raw_key].append(event['dur'])
+            if step_boundaries:
+                sorted_steps = sorted(step_boundaries.keys())
+                last_step = sorted_steps[-1]
+                # Skip first N warmup steps + last step
+                skip_steps = set(sorted_steps[:warmup_steps])
+                skip_steps.add(last_step)
+                skip_ranges = [step_boundaries[s] for s in skip_steps if s in step_boundaries]
 
-                        # Check each event type
-                        for event_type, matcher in EVENT_MAPPINGS.items():
-                            if matches_event(event, matcher):
-                                durations_by_type[event_type].append(event['dur'])
-                                break  # Event matched, no need to check other types
+                skipped = 0
+                for event in all_events:
+                    ts = event.get('ts', 0)
+                    dur = event.get('dur', 0)
+                    event_mid = ts + dur / 2
+                    # Skip if event midpoint falls within a skipped step
+                    in_skip = False
+                    for (s_start, s_end) in skip_ranges:
+                        if s_start <= event_mid <= s_end:
+                            in_skip = True
+                            break
+                    if in_skip:
+                        skipped += 1
+                        continue
 
-                except json.JSONDecodeError:
-                    continue
+                    durations_by_type['all'].append(event['dur'])
+                    cat = event.get('cat', '')
+                    name = event.get('name', '')
+                    if cat and name:
+                        raw_key = f"raw::{cat}::{name}"
+                        if raw_key not in durations_by_type:
+                            durations_by_type[raw_key] = []
+                        durations_by_type[raw_key].append(event['dur'])
+                    for event_type, matcher in EVENT_MAPPINGS.items():
+                        if matches_event(event, matcher):
+                            durations_by_type[event_type].append(event['dur'])
+                            break
+
+                skipped_list = sorted(skip_steps)
+                print(f"    Step filtering: skipped steps {skipped_list}, "
+                      f"removed {skipped} events")
+            else:
+                # No step info found, process all events
+                for event in all_events:
+                    durations_by_type['all'].append(event['dur'])
+                    cat = event.get('cat', '')
+                    name = event.get('name', '')
+                    if cat and name:
+                        raw_key = f"raw::{cat}::{name}"
+                        if raw_key not in durations_by_type:
+                            durations_by_type[raw_key] = []
+                        durations_by_type[raw_key].append(event['dur'])
+                    for event_type, matcher in EVENT_MAPPINGS.items():
+                        if matches_event(event, matcher):
+                            durations_by_type[event_type].append(event['dur'])
+                            break
+        else:
+            with open_func(filepath, mode) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+
+                    try:
+                        event = json.loads(line)
+
+                        # Collect all durations for total time
+                        if 'dur' in event:
+                            durations_by_type['all'].append(event['dur'])
+
+                            # Store raw (cat, name) event for full-granularity analysis
+                            cat = event.get('cat', '')
+                            name = event.get('name', '')
+                            if cat and name:
+                                raw_key = f"raw::{cat}::{name}"
+                                if raw_key not in durations_by_type:
+                                    durations_by_type[raw_key] = []
+                                durations_by_type[raw_key].append(event['dur'])
+
+                            # Check each event type
+                            for event_type, matcher in EVENT_MAPPINGS.items():
+                                if matches_event(event, matcher):
+                                    durations_by_type[event_type].append(event['dur'])
+                                    break  # Event matched, no need to check other types
+
+                    except json.JSONDecodeError:
+                        continue
 
     except FileNotFoundError:
         print(f"Error: File '{filepath}' not found.")
         sys.exit(1)
+    except (EOFError, OSError, zlib.error) as e:
+        # Handle truncated/corrupted gzip files gracefully — use partial data
+        print(f"    Warning: partial read of '{os.path.basename(filepath)}': {e}")
     except Exception as e:
         print(f"Error reading file: {e}")
         sys.exit(1)
@@ -241,7 +346,7 @@ def read_pfw_file(filepath: str) -> Dict[str, List[float]]:
     return durations_by_type
 
 
-def read_pfw_folder(folder_path: str, use_dask: bool = True, num_workers: Optional[int] = None) -> Dict[str, List[float]]:
+def read_pfw_folder(folder_path: str, use_dask: bool = True, num_workers: Optional[int] = None, skip_first_last_step: bool = True, warmup_steps: int = 3) -> Dict[str, List[float]]:
     """
     Read all PFW files from a folder and aggregate durations based on EVENT_MAPPINGS configuration.
     Uses Dask for parallel processing when available.
@@ -250,6 +355,8 @@ def read_pfw_folder(folder_path: str, use_dask: bool = True, num_workers: Option
         folder_path: Path to folder containing .pfw or .pfw.gz files
         use_dask: Whether to use Dask for parallel processing (default: True)
         num_workers: Number of parallel workers to use (default: None = use all CPU cores)
+        skip_first_last_step: If True, exclude events from warmup and last steps
+        warmup_steps: Number of initial steps to skip (default: 3)
 
     Returns:
         Dictionary mapping event types to duration lists (includes 'all' for all event durations)
@@ -274,7 +381,7 @@ def read_pfw_folder(folder_path: str, use_dask: bool = True, num_workers: Option
         print(f"  Processing {len(all_files)} files in parallel using Dask ({num_workers} workers)...")
 
         # Create delayed tasks for each file
-        delayed_tasks = [delayed(read_pfw_file)(filepath) for filepath in all_files]
+        delayed_tasks = [delayed(read_pfw_file)(filepath, skip_first_last_step=skip_first_last_step, warmup_steps=warmup_steps) for filepath in all_files]
 
         # Use distributed scheduler if available, otherwise fall back to threads
         if DASK_DISTRIBUTED_AVAILABLE:
@@ -324,7 +431,7 @@ def read_pfw_folder(folder_path: str, use_dask: bool = True, num_workers: Option
         aggregated_durations['all'] = []
 
         for filepath in all_files:
-            durations_dict = read_pfw_file(filepath)
+            durations_dict = read_pfw_file(filepath, skip_first_last_step=skip_first_last_step, warmup_steps=warmup_steps)
             for event_type in list(durations_dict.keys()):
                 if event_type not in aggregated_durations:
                     aggregated_durations[event_type] = []

@@ -48,6 +48,22 @@ EVENT_MAPPINGS: Dict[str, EventMatcher] = {
         name='PyTorchLayers.backward_pass',
         display_name='Backward Pass'
     ),
+    # CUPTI memcpy events (DFTracer CUDA tracing)
+    'memcpy_htod': EventMatcher(
+        cat='CUDA_MEMCPY',
+        name='MEMCPY_HtoD',
+        display_name='Memcpy HtoD'
+    ),
+    'memcpy_dtoh': EventMatcher(
+        cat='CUDA_MEMCPY',
+        name='MEMCPY_DtoH',
+        display_name='Memcpy DtoH'
+    ),
+    'memcpy_dtod': EventMatcher(
+        cat='CUDA_MEMCPY',
+        name='MEMCPY_DtoD',
+        display_name='Memcpy DtoD'
+    ),
 }
 
 
@@ -123,4 +139,7 @@ OVERLAP_ANALYSIS_EVENTS = [
     'memory_transfer',
     'forward_pass',
     'backward_pass',
+    'memcpy_htod',
+    'memcpy_dtoh',
+    'memcpy_dtod',
 ]
