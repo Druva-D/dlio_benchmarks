@@ -11,9 +11,10 @@ from dataclasses import dataclass
 @dataclass
 class EventMatcher:
     """Configuration for matching events in PFW files."""
-    cat: str  # Category field to match
-    name: str  # Name field to match (can be a single string or list will be handled)
+    cat: str  # Category field to match (exact match or prefix if cat_prefix=True)
+    name: object  # Name field to match (str, list of str, or None to match any name)
     display_name: str  # Human-readable name for display
+    cat_prefix: bool = False  # If True, match cat by prefix instead of exact match
 
 
 # Event type mappings - maps from a logical event type to matching criteria
@@ -64,6 +65,19 @@ EVENT_MAPPINGS: Dict[str, EventMatcher] = {
         name='MEMCPY_DtoD',
         display_name='Memcpy DtoD'
     ),
+    # CUPTI CUDA kernel events (all kernel launches)
+    'cuda_kernel': EventMatcher(
+        cat='CUDA_KERNEL_',
+        name=None,  # Match any kernel name
+        display_name='CUDA Kernel',
+        cat_prefix=True
+    ),
+    # CUPTI CUDA runtime API events
+    'cuda_runtime': EventMatcher(
+        cat='RUNTIME',
+        name=None,  # Match any CUDA_RUNTIME_* name
+        display_name='CUDA Runtime'
+    ),
 }
 
 
@@ -78,9 +92,18 @@ def matches_event(event_data: dict, matcher: EventMatcher) -> bool:
     Returns:
         True if event matches, False otherwise
     """
-    # Check category
-    if event_data.get('cat') != matcher.cat:
-        return False
+    # Check category (prefix or exact match)
+    event_cat = event_data.get('cat', '')
+    if matcher.cat_prefix:
+        if not event_cat.startswith(matcher.cat):
+            return False
+    else:
+        if event_cat != matcher.cat:
+            return False
+
+    # name=None means match any name
+    if matcher.name is None:
+        return True
 
     # Check name (can be single string or list)
     event_name = event_data.get('name')
@@ -142,4 +165,6 @@ OVERLAP_ANALYSIS_EVENTS = [
     'memcpy_htod',
     'memcpy_dtoh',
     'memcpy_dtod',
+    'cuda_kernel',
+    'cuda_runtime',
 ]

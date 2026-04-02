@@ -104,6 +104,12 @@ def save_cache(input_path: str, durations_dict: Dict[str, List[float]], prefix: 
             for dur in durations_dict.get('all', []):
                 writer.writerow(['all', dur])
 
+            # Write bytes data for memcpy events
+            bytes_keys = sorted(k for k in durations_dict if k.startswith('bytes::'))
+            for bytes_key in bytes_keys:
+                for val in durations_dict[bytes_key]:
+                    writer.writerow([bytes_key, val])
+
             # Write raw (cat::name) event durations for full-granularity analysis
             raw_keys = sorted(k for k in durations_dict if k.startswith('raw::'))
             for raw_key in raw_keys:
@@ -161,9 +167,9 @@ def load_cache(input_path: str, prefix: str) -> Optional[Dict[str, List[float]]]
                 event_type, duration = row
                 try:
                     dur_val = float(duration)
-                    # Dynamically create lists for raw:: keys
+                    # Dynamically create lists for raw:: and bytes:: keys
                     if event_type not in durations_dict:
-                        if event_type.startswith('raw::'):
+                        if event_type.startswith('raw::') or event_type.startswith('bytes::'):
                             durations_dict[event_type] = []
                         else:
                             continue
@@ -194,6 +200,10 @@ def read_pfw_file(filepath: str, skip_first_last_step: bool = True, warmup_steps
     # Initialize duration lists for all configured event types plus 'all'
     durations_by_type = {event_type: [] for event_type in get_event_types()}
     durations_by_type['all'] = []
+    # Initialize bytes lists for memcpy event types (bytes::memcpy_htod, etc.)
+    for et in get_event_types():
+        if et.startswith('memcpy_'):
+            durations_by_type[f'bytes::{et}'] = []
 
     try:
         # Determine if file is gzipped
@@ -281,6 +291,13 @@ def read_pfw_file(filepath: str, skip_first_last_step: bool = True, warmup_steps
                     for event_type, matcher in EVENT_MAPPINGS.items():
                         if matches_event(event, matcher):
                             durations_by_type[event_type].append(event['dur'])
+                            # Capture bytes for memcpy events
+                            if event_type.startswith('memcpy_'):
+                                bytes_val = event.get('args', {}).get('bytes', 0)
+                                bytes_key = f'bytes::{event_type}'
+                                if bytes_key not in durations_by_type:
+                                    durations_by_type[bytes_key] = []
+                                durations_by_type[bytes_key].append(bytes_val)
                             break
 
                 skipped_list = sorted(skip_steps)
@@ -300,6 +317,12 @@ def read_pfw_file(filepath: str, skip_first_last_step: bool = True, warmup_steps
                     for event_type, matcher in EVENT_MAPPINGS.items():
                         if matches_event(event, matcher):
                             durations_by_type[event_type].append(event['dur'])
+                            if event_type.startswith('memcpy_'):
+                                bytes_val = event.get('args', {}).get('bytes', 0)
+                                bytes_key = f'bytes::{event_type}'
+                                if bytes_key not in durations_by_type:
+                                    durations_by_type[bytes_key] = []
+                                durations_by_type[bytes_key].append(bytes_val)
                             break
         else:
             with open_func(filepath, mode) as f:
@@ -328,6 +351,12 @@ def read_pfw_file(filepath: str, skip_first_last_step: bool = True, warmup_steps
                             for event_type, matcher in EVENT_MAPPINGS.items():
                                 if matches_event(event, matcher):
                                     durations_by_type[event_type].append(event['dur'])
+                                    if event_type.startswith('memcpy_'):
+                                        bytes_val = event.get('args', {}).get('bytes', 0)
+                                        bytes_key = f'bytes::{event_type}'
+                                        if bytes_key not in durations_by_type:
+                                            durations_by_type[bytes_key] = []
+                                        durations_by_type[bytes_key].append(bytes_val)
                                     break  # Event matched, no need to check other types
 
                     except json.JSONDecodeError:
@@ -1066,6 +1095,164 @@ def create_summary_table(data_dict: Dict[str, Dict[str, List[float]]], output_pr
     print(f"Summary stats saved to: {output_file}")
 
 
+def create_cuda_transfer_summary(data_dict: Dict[str, Dict[str, List[float]]], output_prefix: str):
+    """
+    Create a CUDA memory transfer summary showing bytes transferred, bandwidth, and
+    kernel statistics for each input.
+
+    Args:
+        data_dict: Dictionary mapping input names to dictionaries of event_type -> data lists
+        output_prefix: Prefix for output file names
+    """
+    plots_dir = os.path.join("plots", output_prefix)
+    os.makedirs(plots_dir, exist_ok=True)
+
+    memcpy_types = ['memcpy_htod', 'memcpy_dtoh', 'memcpy_dtod']
+    input_names = list(data_dict.keys())
+
+    # Check if any input has CUDA data
+    has_cuda = False
+    for name in input_names:
+        for mt in memcpy_types:
+            if len(data_dict[name].get(mt, [])) > 0:
+                has_cuda = True
+                break
+        if data_dict[name].get('cuda_kernel', []):
+            has_cuda = True
+        if has_cuda:
+            break
+
+    if not has_cuda:
+        return
+
+    lines = []
+    lines.append("=" * 80)
+    lines.append("CUDA MEMORY TRANSFER & KERNEL SUMMARY")
+    lines.append("=" * 80)
+
+    for name in input_names:
+        lines.append(f"\n{'─' * 60}")
+        lines.append(f"  {name}")
+        lines.append(f"{'─' * 60}")
+
+        # Memory transfer summary
+        lines.append("\n  Memory Transfers:")
+        total_bytes_all = 0
+        total_dur_all = 0
+        for mt in memcpy_types:
+            durations = data_dict[name].get(mt, [])
+            bytes_data = data_dict[name].get(f'bytes::{mt}', [])
+            if not durations:
+                continue
+            count = len(durations)
+            dur_arr = np.array(durations)
+            total_dur = np.sum(dur_arr)
+            total_dur_all += total_dur
+
+            if bytes_data:
+                bytes_arr = np.array(bytes_data)
+                total_bytes = np.sum(bytes_arr)
+                total_bytes_all += total_bytes
+                mean_bytes = np.mean(bytes_arr)
+                # Bandwidth: total_bytes / total_dur (dur is in μs)
+                bw_MBps = (total_bytes / 1e6) / (total_dur / 1e6) if total_dur > 0 else 0
+
+                lines.append(f"    {get_display_name(mt)}:")
+                lines.append(f"      Count: {count}")
+                lines.append(f"      Total bytes: {total_bytes / 1e6:.2f} MB")
+                lines.append(f"      Mean size: {mean_bytes / 1e3:.2f} KB")
+                lines.append(f"      Total time: {total_dur / 1e3:.2f} ms")
+                lines.append(f"      Mean time: {np.mean(dur_arr):.2f} μs")
+                lines.append(f"      Bandwidth: {bw_MBps:.2f} MB/s")
+            else:
+                lines.append(f"    {get_display_name(mt)}:")
+                lines.append(f"      Count: {count}")
+                lines.append(f"      Total time: {total_dur / 1e3:.2f} ms")
+                lines.append(f"      Mean time: {np.mean(dur_arr):.2f} μs")
+
+        if total_bytes_all > 0:
+            lines.append(f"\n    Total transfer volume: {total_bytes_all / 1e6:.2f} MB")
+            if total_dur_all > 0:
+                lines.append(f"    Total transfer time: {total_dur_all / 1e3:.2f} ms")
+                overall_bw = (total_bytes_all / 1e6) / (total_dur_all / 1e6)
+                lines.append(f"    Overall transfer bandwidth: {overall_bw:.2f} MB/s")
+
+        # CUDA kernel summary
+        kernel_durations = data_dict[name].get('cuda_kernel', [])
+        if kernel_durations:
+            kern_arr = np.array(kernel_durations)
+            lines.append(f"\n  CUDA Kernels:")
+            lines.append(f"    Count: {len(kern_arr)}")
+            lines.append(f"    Total time: {np.sum(kern_arr) / 1e3:.2f} ms")
+            lines.append(f"    Mean duration: {np.mean(kern_arr):.2f} μs")
+            lines.append(f"    Median duration: {np.median(kern_arr):.2f} μs")
+            lines.append(f"    Min: {np.min(kern_arr):.2f} μs, Max: {np.max(kern_arr):.2f} μs")
+
+        # CUDA runtime summary
+        runtime_durations = data_dict[name].get('cuda_runtime', [])
+        if runtime_durations:
+            rt_arr = np.array(runtime_durations)
+            lines.append(f"\n  CUDA Runtime API Calls:")
+            lines.append(f"    Count: {len(rt_arr)}")
+            lines.append(f"    Total time: {np.sum(rt_arr) / 1e3:.2f} ms")
+            lines.append(f"    Mean duration: {np.mean(rt_arr):.2f} μs")
+
+    summary_text = "\n".join(lines)
+    print(summary_text)
+
+    # Save to file
+    output_file = os.path.join(plots_dir, "cuda_transfer_summary.txt")
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write(summary_text + "\n")
+    print(f"\nCUDA transfer summary saved to: {output_file}")
+
+    # Create byte transfer comparison boxplots
+    _create_transfer_size_plots(data_dict, output_prefix)
+
+
+def _create_transfer_size_plots(data_dict: Dict[str, Dict[str, List[float]]], output_prefix: str):
+    """Create boxplots comparing memory transfer sizes (bytes) across inputs."""
+    plots_dir = os.path.join("plots", output_prefix)
+    input_names = list(data_dict.keys())
+    colors = plt.cm.Set3(np.linspace(0, 1, len(input_names)))
+
+    memcpy_types = ['memcpy_htod', 'memcpy_dtoh', 'memcpy_dtod']
+
+    for mt in memcpy_types:
+        data_list = []
+        labels = []
+        for name in input_names:
+            bytes_data = data_dict[name].get(f'bytes::{mt}', [])
+            if bytes_data:
+                # Convert to KB for readability
+                data_list.append(np.array(bytes_data) / 1024.0)
+                labels.append(name)
+
+        if not data_list:
+            continue
+
+        fig, ax = plt.subplots(figsize=(10, 6))
+        bp = ax.boxplot(data_list, labels=labels, patch_artist=True,
+                        notch=True, showmeans=True, meanline=True, whis=[5, 95])
+
+        for patch, color in zip(bp['boxes'], colors[:len(data_list)]):
+            patch.set_facecolor(color)
+            patch.set_alpha(0.7)
+
+        ax.set_xlabel('Input', fontsize=12)
+        ax.set_ylabel('Transfer Size (KB)', fontsize=12)
+        ax.set_title(f'{get_display_name(mt)} - Transfer Size Distribution', fontsize=14, fontweight='bold')
+        ax.set_yscale('log')
+        ax.grid(axis='y', alpha=0.3, linestyle='--')
+        ax.tick_params(axis='x', rotation=45)
+
+        plt.tight_layout()
+        output_path = os.path.join(plots_dir, f'{mt}_bytes_boxplot.png')
+        fig.savefig(output_path, dpi=150, bbox_inches='tight')
+        plt.close(fig)
+        print(f"  Saved: {output_path}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Compare getitem time distributions between multiple PFW files/folders',
@@ -1185,6 +1372,11 @@ Examples:
         # Don't filter 'all' events - keep complete data
         event_data['all'] = durations_dict['all']
 
+        # Carry over bytes:: data for memcpy transfer size analysis
+        for key in durations_dict:
+            if key.startswith('bytes::'):
+                event_data[key] = durations_dict[key]
+
         # Check if there's any data at all
         has_data = any(len(event_data[et]) > 0 for et in get_event_types()) or len(event_data['all']) > 0
         if not has_data:
@@ -1232,6 +1424,9 @@ Examples:
     print(f"{'='*70}")
     create_boxplots(data_dict, args.prefix, disable_ylim=args.no_ylim)
     create_distribution_line_plots(data_dict, args.prefix)
+
+    # CUDA memory transfer and kernel summary
+    create_cuda_transfer_summary(data_dict, args.prefix)
 
     # Perform pairwise comparisons if exactly 2 inputs
     if len(data_dict) == 2:
