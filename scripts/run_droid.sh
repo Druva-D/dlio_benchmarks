@@ -27,9 +27,11 @@ export LD_LIBRARY_PATH="$DFTRACER_LIB_PATH:$TORCH_LIB_PATH:${NVIDIA_LIB_PATHS}$L
 #        -x PATH=/home/dlio/dlio_shared/miniconda3/envs/dlio/bin:$PATH \
 #        --host anjuna3:2 \
 #        taskset -c 1-20 
+WORKLOAD="${WORKLOAD:-resnet_pt}"
+
 /home/dlio/dlio_shared/miniconda3/envs/dlio/bin/dlio_benchmark \
     --config-dir dlio_benchmark/configs \
-    workload=resnet_pt \
+    workload=$WORKLOAD \
     ++workload.workflow.generate_data=False \
     ++workload.workflow.train=True \
     ++workload.train.epochs=1 \

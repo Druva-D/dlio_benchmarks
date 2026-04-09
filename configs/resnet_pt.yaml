@@ -42,7 +42,7 @@ dataset:
 
  
 reader:
- data_loader: pytorch
+ data_loader: synthetic
  read_threads: 1
  prefetch_size: 1
  pin_memory: false

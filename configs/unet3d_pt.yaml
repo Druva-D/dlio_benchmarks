@@ -1,0 +1,37 @@
+model:
+  name: unet3d
+  type: cnn
+
+framework: pytorch
+
+output:
+  log_level: INFO
+
+train:
+  epochs: 1
+  communication: True
+  compute: True
+  computation_time:
+    mean: 0.323
+
+workflow:
+ generate_data: False
+ train: True
+
+dataset:
+  num_files_train: 168
+  num_samples_per_file: 1
+  record_length_bytes: 146600628
+  record_length_bytes_stdev: 68341808
+  record_length_bytes_resize: 2097152
+  data_folder: new_data/unet3d
+  format: npz
+
+
+reader:
+ data_loader: synthetic
+ read_threads: 4
+ prefetch_size: 1
+ pin_memory: false
+ computation_threads: 1
+ batch_size: 7

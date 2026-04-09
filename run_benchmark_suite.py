@@ -10,10 +10,11 @@ Supports two execution modes:
   - Slurm (--slurm):  submits scripts/dlio_job.sbatch via sbatch and waits
 
 Usage:
-    python run_benchmark_suite.py <run_name> [--nocompute] [--slurm]
+    python run_benchmark_suite.py <run_name> [--config CONFIG] [--nocompute] [--slurm]
     python run_benchmark_suite.py my_run
+    python run_benchmark_suite.py my_run --config unet3d_pt
     python run_benchmark_suite.py my_run --nocompute --slurm
-    python run_benchmark_suite.py my_run --slurm --partition=gpu --nodes=2 --gpus-per-node=4
+    python run_benchmark_suite.py my_run --config unet3d_pt --slurm --partition=gpu --nodes=2 --gpus-per-node=4
 """
 
 import os
@@ -31,11 +32,27 @@ DLIO_DIR = os.path.join(SHARED_DIR, "dlio_benchmark")
 ANALYSIS_DIR = os.path.join(SCRIPT_DIR, "analysis")
 RUNNER_SCRIPT = os.path.join(SCRIPT_DIR, "scripts", "run_droid.sh")
 SBATCH_SCRIPT = os.path.join(SCRIPT_DIR, "scripts", "dlio_job.sbatch")
-
-CONFIG_PATH = os.path.join(SCRIPT_DIR, "configs", "resnet_pt.yaml")
-DLIO_CONFIG_PATH = os.path.join(DLIO_DIR, "dlio_benchmark", "configs", "workload", "resnet_pt.yaml")
-HYDRA_OUTPUT_DIR = os.path.join(DLIO_DIR, "hydra_log", "resnet50")
 LOG_DIR = os.path.join(DLIO_DIR, "hydra_log")
+
+
+def resolve_config_paths(workload):
+    """Derive all config-dependent paths from the workload name (e.g. resnet_pt, unet3d_pt)."""
+    config_path = os.path.join(SCRIPT_DIR, "configs", f"{workload}.yaml")
+    dlio_config_path = os.path.join(DLIO_DIR, "dlio_benchmark", "configs", "workload", f"{workload}.yaml")
+
+    # Read model name from config to determine hydra output dir
+    with open(config_path, "r") as f:
+        for line in f:
+            m = re.match(r"^\s+name:\s+(\S+)", line)
+            if m:
+                model_name = m.group(1)
+                break
+        else:
+            print(f"Error: Could not find model name in {config_path}")
+            sys.exit(1)
+
+    hydra_output_dir = os.path.join(DLIO_DIR, "hydra_log", model_name)
+    return config_path, dlio_config_path, hydra_output_dir
 
 LOADERS = ["pytorch", "load_mem", "synthetic"]
 LOADER_LABELS = {
@@ -59,9 +76,9 @@ def log_output(message):
             f.write(message + "\n")
 
 
-def update_config(loader, nocompute):
+def update_config(loader, nocompute, config_path, dlio_config_path):
     log_output(f"Updating config to use {loader}...")
-    with open(CONFIG_PATH, "r") as f:
+    with open(config_path, "r") as f:
         content = f.read()
 
     pattern = r"^(\s+data_loader:\s+)(\w+)"
@@ -72,7 +89,7 @@ def update_config(loader, nocompute):
         content = re.sub(pattern, f"\\g<1>{loader}", content, count=1, flags=re.MULTILINE)
         log_output(f"Updated data_loader to: {loader}")
     else:
-        log_output(f"Error: Could not find active data_loader in {CONFIG_PATH}")
+        log_output(f"Error: Could not find active data_loader in {config_path}")
         sys.exit(1)
 
     compute_val = "False" if nocompute else "True"
@@ -87,13 +104,13 @@ def update_config(loader, nocompute):
         content, count=1, flags=re.MULTILINE
     )
 
-    with open(CONFIG_PATH, "w") as f:
+    with open(config_path, "w") as f:
         f.write(content)
 
     # Sync local config into dlio_benchmark so the runner picks it up
-    shutil.copy2(CONFIG_PATH, DLIO_CONFIG_PATH)
+    shutil.copy2(config_path, dlio_config_path)
     log_output(f"Updated compute={compute_val}, communication={compute_val}")
-    log_output(f"Synced config to {DLIO_CONFIG_PATH}")
+    log_output(f"Synced config to {dlio_config_path}")
 
 
 # ── Local execution ─────────────────────────────────────────────────────────
@@ -127,7 +144,7 @@ def run_benchmark_local():
 
 # ── Slurm execution ─────────────────────────────────────────────────────────
 
-def submit_slurm_job(job_name, slurm_args):
+def submit_slurm_job(job_name, slurm_args, workload):
     """Submit an sbatch job and return the job ID."""
     slurm_log_dir = os.path.join(LOG_DIR, "slurm")
     os.makedirs(slurm_log_dir, exist_ok=True)
@@ -156,7 +173,7 @@ def submit_slurm_job(job_name, slurm_args):
         cmd.append(f"--account={slurm_args['account']}")
 
     # Export workload env vars into the job
-    cmd.append("--export=ALL,WORKLOAD=resnet_pt,GENERATE_DATA=False,TRAIN=True,EPOCHS=1")
+    cmd.append(f"--export=ALL,WORKLOAD={workload},GENERATE_DATA=False,TRAIN=True,EPOCHS=1")
 
     cmd.append(SBATCH_SCRIPT)
 
@@ -215,10 +232,10 @@ def wait_for_slurm_job(job_id, poll_interval=10):
     return True
 
 
-def run_benchmark_slurm(run_name, loader_idx, loader, slurm_args):
+def run_benchmark_slurm(run_name, loader_idx, loader, slurm_args, workload):
     """Submit and wait for a single benchmark run via Slurm."""
     job_name = f"dlio_{run_name}_{loader}"
-    job_id = submit_slurm_job(job_name, slurm_args)
+    job_id = submit_slurm_job(job_name, slurm_args, workload)
 
     success = wait_for_slurm_job(job_id, slurm_args.get("poll_interval", 10))
 
@@ -341,8 +358,12 @@ def main():
 
     parser = argparse.ArgumentParser(description="Run DLIO benchmark suite")
     parser.add_argument("run_name", help="Name for this benchmark run")
+    parser.add_argument("--config", default="resnet_pt",
+                        help="Workload config name without .yaml extension (default: resnet_pt)")
     parser.add_argument("--nocompute", action="store_true",
                         help="Disable compute and communication in config")
+    parser.add_argument("--dataloader-only", action="store_true", dest="dataloader_only",
+                        help="Run only the pytorch data loader with nocompute (single run, no analysis)")
 
     # Slurm options
     slurm_group = parser.add_argument_group("slurm", "Slurm scheduler options")
@@ -366,7 +387,9 @@ def main():
     args = parser.parse_args()
 
     run_name = args.run_name
-    nocompute = args.nocompute
+    workload = args.config
+    nocompute = args.nocompute or args.dataloader_only
+    dataloader_only = args.dataloader_only
     comp_label = "nocomp" if nocompute else "comp"
     use_slurm = args.slurm
 
@@ -386,9 +409,12 @@ def main():
         print(f"Run: bash {os.path.join(SCRIPT_DIR, 'setup.sh')} --clone-dlio")
         sys.exit(1)
 
-    if not os.path.exists(CONFIG_PATH):
-        print(f"Error: Config file not found at {CONFIG_PATH}")
+    config_path = os.path.join(SCRIPT_DIR, "configs", f"{workload}.yaml")
+    if not os.path.exists(config_path):
+        print(f"Error: Config file not found at {config_path}")
         sys.exit(1)
+
+    config_path, dlio_config_path, hydra_output_dir = resolve_config_paths(workload)
 
     if not os.path.isdir(ANALYSIS_DIR):
         print(f"Warning: analysis dir not found at {ANALYSIS_DIR}")
@@ -406,35 +432,38 @@ def main():
 
     mode = "slurm (sbatch)" if use_slurm else "local"
     log_output(f"Execution mode: {mode}")
+    log_output(f"Workload: {workload}")
 
     os.environ["DLIO_SLEEP_TIME"] = str(DLIO_SLEEP_TIME)
+    os.environ["WORKLOAD"] = workload
     log_output(f"DLIO_SLEEP_TIME={DLIO_SLEEP_TIME}")
 
     renamed_dirs = {}
 
-    for i, loader in enumerate(LOADERS, start=1):
+    if dataloader_only:
+        # Single run: pytorch data loader with nocompute
+        loader = "pytorch"
         log_output(f"\n============================================")
-        log_output(f"STARTING RUN {i}/3 WITH DATA_LOADER: {loader}")
+        log_output(f"DATALOADER-ONLY RUN (pytorch, nocompute)")
         log_output(f"============================================")
 
-        update_config(loader, nocompute)
+        update_config(loader, True, config_path, dlio_config_path)
 
-        existing_dirs = set(os.listdir(HYDRA_OUTPUT_DIR)) if os.path.exists(HYDRA_OUTPUT_DIR) else set()
+        existing_dirs = set(os.listdir(hydra_output_dir)) if os.path.exists(hydra_output_dir) else set()
 
         if use_slurm:
-            run_benchmark_slurm(run_name, i, loader, slurm_args)
+            run_benchmark_slurm(run_name, 1, loader, slurm_args, workload)
         else:
             run_benchmark_local()
 
-        current_dirs = set(os.listdir(HYDRA_OUTPUT_DIR))
+        current_dirs = set(os.listdir(hydra_output_dir))
         new_dirs = current_dirs - existing_dirs
 
         if new_dirs:
             new_dir = sorted(new_dirs)[-1]
-            old_path = os.path.join(HYDRA_OUTPUT_DIR, new_dir)
-            label = LOADER_LABELS[loader]
-            new_name = f"{run_name}_r{i}_{comp_label}_{label}"
-            new_path = os.path.join(HYDRA_OUTPUT_DIR, new_name)
+            old_path = os.path.join(hydra_output_dir, new_dir)
+            new_name = f"{run_name}_dataloader_only"
+            new_path = os.path.join(hydra_output_dir, new_name)
 
             if os.path.exists(new_path):
                 log_output(f"Removing existing directory: {new_path}")
@@ -443,19 +472,58 @@ def main():
             log_output(f"Renamed {old_path} -> {new_path}")
             renamed_dirs[loader] = new_path
         else:
-            log_output(f"Warning: No new output directory found after run {i}")
+            log_output(f"Warning: No new output directory found")
 
-        log_output(f"Finished run with {loader}")
-        time.sleep(2)
+        log_output(f"\n============================================")
+        log_output(f"DATALOADER-ONLY COMPLETE")
+        log_output(f"============================================")
+        for loader, path in renamed_dirs.items():
+            log_output(f"  {loader}: {path}")
+    else:
+        for i, loader in enumerate(LOADERS, start=1):
+            log_output(f"\n============================================")
+            log_output(f"STARTING RUN {i}/3 WITH DATA_LOADER: {loader}")
+            log_output(f"============================================")
 
-    # Summary
-    log_output(f"\n============================================")
-    log_output(f"BENCHMARK SUITE COMPLETE")
-    log_output(f"============================================")
-    for loader, path in renamed_dirs.items():
-        log_output(f"  {loader}: {path}")
+            update_config(loader, nocompute, config_path, dlio_config_path)
 
-    run_analysis(run_name, renamed_dirs, comp_label)
+            existing_dirs = set(os.listdir(hydra_output_dir)) if os.path.exists(hydra_output_dir) else set()
+
+            if use_slurm:
+                run_benchmark_slurm(run_name, i, loader, slurm_args, workload)
+            else:
+                run_benchmark_local()
+
+            current_dirs = set(os.listdir(hydra_output_dir))
+            new_dirs = current_dirs - existing_dirs
+
+            if new_dirs:
+                new_dir = sorted(new_dirs)[-1]
+                old_path = os.path.join(hydra_output_dir, new_dir)
+                label = LOADER_LABELS[loader]
+                new_name = f"{run_name}_r{i}_{comp_label}_{label}"
+                new_path = os.path.join(hydra_output_dir, new_name)
+
+                if os.path.exists(new_path):
+                    log_output(f"Removing existing directory: {new_path}")
+                    shutil.rmtree(new_path)
+                os.rename(old_path, new_path)
+                log_output(f"Renamed {old_path} -> {new_path}")
+                renamed_dirs[loader] = new_path
+            else:
+                log_output(f"Warning: No new output directory found after run {i}")
+
+            log_output(f"Finished run with {loader}")
+            time.sleep(2)
+
+        # Summary
+        log_output(f"\n============================================")
+        log_output(f"BENCHMARK SUITE COMPLETE")
+        log_output(f"============================================")
+        for loader, path in renamed_dirs.items():
+            log_output(f"  {loader}: {path}")
+
+        run_analysis(run_name, renamed_dirs, comp_label)
 
 
 if __name__ == "__main__":
