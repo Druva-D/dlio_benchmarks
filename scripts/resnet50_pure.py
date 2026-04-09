@@ -1,17 +1,56 @@
 """
-Pure PyTorch ResNet50 training with torch.profiler.
-No DLIO or dftracer dependencies.
+Pure PyTorch ResNet50 training with dftracer instrumentation.
+No DLIO dependencies. Loads real JPEG data from disk using a PyTorch DataLoader,
+matching the same dataset used by the DLIO configs (e.g. resnet_h100.yaml).
+
+Logs data_loading, forward_pass, backward_pass, and compute events per step.
 
 Usage:
-    python resnet50_pure.py
+    bash scripts/run_resnet50_pure.sh
+    python scripts/resnet50_pure.py --data-dir /path/to/data/train [--num-steps N]
 """
+
+import argparse
+import os
 
 import torch
 import torch.nn as nn
-from torch.profiler import profile, ProfilerActivity, schedule
+from torch.utils.data import DataLoader, Dataset
+from torchvision import transforms
+from PIL import Image
+
+from dftracer.python.ai_common import dftracer
 
 
-# ── ResNet50 Bottleneck Block ────────────────────────────────────────────────
+# -- Dataset -----------------------------------------------------------------
+
+class JPEGDataset(Dataset):
+    """Loads JPEG images from a flat directory."""
+
+    def __init__(self, data_dir, transform=None, max_files=None):
+        self.data_dir = data_dir
+        self.transform = transform
+        self.files = sorted(
+            f for f in os.listdir(data_dir)
+            if f.lower().endswith((".jpeg", ".jpg"))
+        )
+        if max_files is not None:
+            self.files = self.files[:max_files]
+
+    def __len__(self):
+        return len(self.files)
+
+    def __getitem__(self, idx):
+        path = os.path.join(self.data_dir, self.files[idx])
+        img = Image.open(path).convert("RGB")
+        if self.transform:
+            img = self.transform(img)
+        # Synthetic label (we only care about I/O + compute timing)
+        label = idx % 1000
+        return img, label
+
+
+# -- ResNet50 Bottleneck Block -----------------------------------------------
 
 class Bottleneck(nn.Module):
     expansion = 4
@@ -31,39 +70,33 @@ class Bottleneck(nn.Module):
 
     def forward(self, x):
         identity = x
-
         out = self.relu(self.bn1(self.conv1(x)))
         out = self.relu(self.bn2(self.conv2(out)))
         out = self.bn3(self.conv3(out))
-
         if self.downsample is not None:
             identity = self.downsample(x)
-
         out += identity
         out = self.relu(out)
         return out
 
 
-# ── ResNet50 ─────────────────────────────────────────────────────────────────
+# -- ResNet50 ----------------------------------------------------------------
 
 class ResNet50(nn.Module):
     def __init__(self, num_classes=1000):
         super().__init__()
         self.in_channels = 64
 
-        # Stem
         self.conv1 = nn.Conv2d(3, 64, 7, stride=2, padding=3, bias=False)
         self.bn1 = nn.BatchNorm2d(64)
         self.relu = nn.ReLU(inplace=True)
         self.maxpool = nn.MaxPool2d(3, stride=2, padding=1)
 
-        # Residual layers: [3, 4, 6, 3] blocks
         self.layer1 = self._make_layer(64, 3, stride=1)
         self.layer2 = self._make_layer(128, 4, stride=2)
         self.layer3 = self._make_layer(256, 6, stride=2)
         self.layer4 = self._make_layer(512, 3, stride=2)
 
-        # Head
         self.avgpool = nn.AdaptiveAvgPool2d((1, 1))
         self.fc = nn.Linear(512 * Bottleneck.expansion, num_classes)
 
@@ -75,7 +108,6 @@ class ResNet50(nn.Module):
                           1, stride=stride, bias=False),
                 nn.BatchNorm2d(out_channels * Bottleneck.expansion),
             )
-
         layers = [Bottleneck(self.in_channels, out_channels, stride, downsample)]
         self.in_channels = out_channels * Bottleneck.expansion
         for _ in range(1, blocks):
@@ -94,27 +126,54 @@ class ResNet50(nn.Module):
         return x
 
 
-# ── Training loop ────────────────────────────────────────────────────────────
-
-def train_step(model, optimizer, loss_fn, x, target):
-    optimizer.zero_grad()
-    pred = model(x)
-    loss = loss_fn(pred, target)
-    loss.backward()
-    optimizer.step()
-    return loss
-
+# -- Main --------------------------------------------------------------------
 
 def main():
+    parser = argparse.ArgumentParser(description="Pure ResNet50 training benchmark")
+    parser.add_argument("--data-dir",
+                        default="/home/dlio/dlio_shared/dlio_benchmark/new_data/resnet40/train",
+                        help="Path to training JPEG directory")
+    parser.add_argument("--num-steps", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=50,
+                        help="Batch size (default: 50; DLIO config uses 200 but split across workers)")
+    parser.add_argument("--img-size", type=int, default=224,
+                        help="Resize images to this size (default: 224)")
+    parser.add_argument("--num-workers", type=int, default=4,
+                        help="DataLoader worker processes (default: 4)")
+    parser.add_argument("--trace-name", default="resnet50_pure",
+                        help="Output pfw filename prefix (default: resnet50_pure)")
+    args = parser.parse_args()
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device: {device}")
 
-    # Match DLIO config: batch_size=200, input ~387x387, 3 channels
-    # Using batch_size=50 (200/BATCH_SIZE_FACTOR=4) as in torch_layer.py
-    batch_size = 50
-    img_size = 387
+    if not os.path.isdir(args.data_dir):
+        print(f"Error: data directory not found: {args.data_dir}")
+        print("Generate data first: bash scripts/generate_data.sh resnet_h100")
+        return
+
+    # -- DataLoader -----------------------------------------------------------
+    transform = transforms.Compose([
+        transforms.Resize((args.img_size, args.img_size)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                             std=[0.229, 0.224, 0.225]),
+    ])
+
+    dataset = JPEGDataset(args.data_dir, transform=transform)
+    dataloader = DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=args.num_workers,
+        pin_memory=(device == "cuda"),
+        drop_last=True,
+    )
+
+    batch_size = args.batch_size
+    img_size = args.img_size
     num_classes = 1000
-    num_steps = 20
+    num_steps = args.num_steps
 
     model = ResNet50(num_classes=num_classes).to(device)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.01, momentum=0.9,
@@ -122,84 +181,68 @@ def main():
     loss_fn = nn.CrossEntropyLoss()
 
     print(f"Model params: {sum(p.numel() for p in model.parameters()):,}")
-    print(f"Batch size: {batch_size}, Image: {img_size}x{img_size}")
+    print(f"Dataset: {len(dataset)} images from {args.data_dir}")
+    print(f"Batch size: {batch_size}, Image: {img_size}x{img_size}, Workers: {args.num_workers}")
     print(f"Steps: {num_steps}\n")
 
-    # ── Profiled run ─────────────────────────────────────────────────────
-    activities = [ProfilerActivity.CPU]
-    if device == "cuda":
-        activities.append(ProfilerActivity.CUDA)
+    # -- dftracer init --------------------------------------------------------
+    df_logger = dftracer.initialize_log(f"{args.trace_name}.pfw")
+    dft = dftracer.get_instance()
 
-    # Warmup 2 steps, active profiling for the rest
-    with profile(
-        activities=activities,
-        record_shapes=True,
-        profile_memory=True,
-        with_stack=False,
-        with_flops=True,
-        with_modules=True,
-        schedule=schedule(wait=0, warmup=2, active=num_steps - 2, repeat=1),
-    ) as prof:
-        for step in range(num_steps):
-            x = torch.randn(batch_size, 3, img_size, img_size, device=device)
-            target = torch.randint(0, num_classes, (batch_size,), device=device)
+    data_iter = iter(dataloader)
+    for step in range(num_steps):
+        # data loading
+        if device == "cuda":
+            torch.cuda.synchronize()
+        td0 = dft.get_time()
 
-            loss = train_step(model, optimizer, loss_fn, x, target)
+        try:
+            x, target = next(data_iter)
+        except StopIteration:
+            data_iter = iter(dataloader)
+            x, target = next(data_iter)
 
-            prof.step()
+        x = x.to(device, non_blocking=True)
+        target = target.to(device, non_blocking=True)
+        if device == "cuda":
+            torch.cuda.synchronize()
+        td1 = dft.get_time()
+        dft.log_event("data_loading", "ResNet50", int(td0), int(td1 - td0),
+                      {"step": (0, step)}, {}, {})
 
-            if (step + 1) % 5 == 0 or step == 0:
-                print(f"  Step {step + 1:>3}: loss={loss.item():.4f}")
+        # compute
+        tc0 = dft.get_time()
 
-    # ── Print profiler summary ───────────────────────────────────────────
-    print("\n" + "=" * 90)
-    print("TOP 20 OPERATIONS BY TOTAL CPU TIME")
-    print("=" * 90)
-    print(prof.key_averages().table(sort_by="cpu_time_total", row_limit=20))
+        # forward
+        t0 = dft.get_time()
+        optimizer.zero_grad()
+        pred = model(x)
+        loss = loss_fn(pred, target)
+        if device == "cuda":
+            torch.cuda.synchronize()
+        t1 = dft.get_time()
+        dft.log_event("forward_pass", "ResNet50", int(t0), int(t1 - t0),
+                      {"step": (0, step)}, {}, {})
 
-    if device == "cuda":
-        print("\n" + "=" * 90)
-        print("TOP 20 OPERATIONS BY TOTAL CUDA TIME")
-        print("=" * 90)
-        print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=20))
+        # backward
+        t2 = dft.get_time()
+        loss.backward()
+        optimizer.step()
+        if device == "cuda":
+            torch.cuda.synchronize()
+        t3 = dft.get_time()
+        dft.log_event("backward_pass", "ResNet50", int(t2), int(t3 - t2),
+                      {"step": (0, step)}, {}, {})
 
-        print("\n" + "=" * 90)
-        print("TOP 10 OPERATIONS BY GPU MEMORY")
-        print("=" * 90)
-        print(prof.key_averages().table(sort_by="self_cuda_memory_usage", row_limit=10))
+        tc1 = dft.get_time()
+        dft.log_event("compute", "ResNet50", int(tc0), int(tc1 - tc0),
+                      {"step": (0, step)}, {}, {})
 
-    # ── Backward / autograd breakdown ────────────────────────────────────
-    print("\n" + "=" * 90)
-    print("BACKWARD / AUTOGRAD EVENTS")
-    print("=" * 90)
-    bwd_events = [e for e in prof.key_averages()
-                  if "backward" in e.key.lower() or "autograd" in e.key.lower()]
-    bwd_events.sort(key=lambda e: e.cpu_time_total, reverse=True)
+        if (step + 1) % 5 == 0 or step == 0:
+            print(f"  Step {step + 1:>3}: loss={loss.item():.4f}")
 
-    header = f"{'Event':<65} {'CPU Total':>12} {'CUDA Total':>12} {'Calls':>6}"
-    print(header)
-    print("-" * len(header))
-    for e in bwd_events[:30]:
-        cuda_t = getattr(e, "device_time_total", getattr(e, "cuda_time_total", 0))
-        print(f"{e.key[:64]:<65} {e.cpu_time_total:>10}us {cuda_t:>10}us {e.count:>6}")
-
-    # ── FLOPs summary ────────────────────────────────────────────────────
-    flops_events = [e for e in prof.key_averages() if e.flops > 0]
-    if flops_events:
-        total_flops = sum(e.flops for e in flops_events)
-        print(f"\n{'=' * 90}")
-        print(f"FLOPS SUMMARY")
-        print(f"{'=' * 90}")
-        print(f"Total FLOPs per step: {total_flops / (num_steps - 2):,.0f}")
-        print(f"Total GFLOPs per step: {total_flops / (num_steps - 2) / 1e9:.2f}")
-        flops_events.sort(key=lambda e: e.flops, reverse=True)
-        print(f"\n{'Op':<55} {'FLOPs':>15} {'GFLOPs':>10}")
-        print("-" * 82)
-        for e in flops_events[:15]:
-            print(f"{e.key[:54]:<55} {e.flops:>15,} {e.flops/1e9:>10.2f}")
-
-    prof.export_chrome_trace("resnet50_pure.json")
-    print(f"\nChrome trace saved to: resnet50_pure.json (open in Perfetto)")
+    df_logger.finalize()
+    print(f"\nDone. Trace written to {args.trace_name}*.pfw")
 
 
 if __name__ == "__main__":

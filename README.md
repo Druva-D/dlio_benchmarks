@@ -52,6 +52,7 @@ The suite runs each data loader (pytorch, load_mem, synthetic) in sequence, rena
 |------|-------------|
 | `--config CONFIG` | Workload config name without `.yaml` (default: `resnet_pt`) |
 | `--nocompute` | Disable compute and communication |
+| `--dataloader-only` | Run only the pytorch data loader with nocompute (single run, no analysis) |
 | `--slurm` | Submit jobs via sbatch |
 | `--partition` | Slurm partition |
 | `--nodes` | Number of nodes |
@@ -68,56 +69,55 @@ python scripts/calibrate_sleep.py <pytorch_run_dir>
 
 Update `DLIO_SLEEP_TIME` in `run_benchmark_suite.py` with the result.
 
-## Pure Training Benchmarks
+## Experiments
 
-Standalone PyTorch training scripts instrumented with dftracer. No DLIO dependencies.
-Use these to measure raw compute time and compare against DLIO runs.
+### Motivation: Pure Training vs DLIO Dataloader-Only
 
-### Run pure training
+Compares native PyTorch training (real disk I/O + compute) against DLIO running only the data loader (no compute). This motivates DLIOScope by showing the I/O overhead that DLIO simulates vs real training.
+
+**Script:** `scripts/run_resnet50_pure.sh`
+
+Runs 3 steps automatically:
+1. `resnet50_pure.py` — native PyTorch ResNet50 training loading real JPEG data from disk
+2. `run_benchmark_suite.py --dataloader-only` — DLIO with pytorch loader, no compute
+3. `pure_comparison_plot.py` — comparison plots from both `.pfw` traces
 
 ```bash
-# UNet3D (default: batch_size=2, 128^3 volumes, 20 steps)
-bash scripts/run_unet3d_pure.sh
-bash scripts/run_unet3d_pure.sh --num-steps 50 --batch-size 4 --vol-size 64
-
-# ResNet50 (default: batch_size=50, 387x387 images, 20 steps)
+# Full pipeline (default: 20 steps, resnet_h100 config)
 bash scripts/run_resnet50_pure.sh
-bash scripts/run_resnet50_pure.sh --num-steps 50 --batch-size 100 --img-size 224
+
+# Customize
+bash scripts/run_resnet50_pure.sh --num-steps 50 --batch-size 100 --config resnet_h100
 ```
 
-Each produces a `.pfw` dftracer trace with `compute`, `forward_pass`, and `backward_pass` events per step.
-
-### Compare pure training vs DLIO
-
-Use `pure_comparison_plot.py` to parse `.pfw` traces and generate comparison plots:
-
-```bash
-# 1. Run DLIO without compute (pure I/O)
-python run_benchmark_suite.py my_run --config unet3d_pt --nocompute
-
-# 2. Run pure training
-bash scripts/run_unet3d_pure.sh
-
-# 3. Plot comparison
-python scripts/pure_comparison_plot.py \
-    --pure   unet3d_pure*.pfw \
-    --dlio   dlio_benchmark/hydra_log/unet3d/<run_dir>/trace-0-of-1.pfw \
-    --output results/unet3d_comparison
-
-# Multiple DLIO traces (e.g. data loader vs synthetic)
-python scripts/pure_comparison_plot.py \
-    --pure   resnet50_pure*.pfw \
-    --dlio   hydra_log/resnet50/<data_run>/trace-0-of-1.pfw \
-             hydra_log/resnet50/<synth_run>/trace-0-of-1.pfw \
-    --dlio-labels "DLIO (data)" "DLIO (synthetic)" \
-    --output results/resnet50_comparison
-```
-
-Output plots:
+Output plots in `results/resnet50_pure_vs_dlio/`:
 - `compute_per_step.png` — per-step compute time bar chart
 - `compute_comparison.png` — summary bars + box plot distribution
-- `forward_pass_per_step.png`, `backward_pass_per_step.png` — same for fwd/bwd
-- `overview.png` — all events side-by-side box plots
+- `data_loading_breakdown.png` — stacked bar showing I/O vs compute per step
+
+### Evaluation (Sec 4.2): Fidelity Validation
+
+Verifies that DLIO faithfully reproduces the behavior of native PyTorch training. Compares forward pass, backward pass, and total compute time distributions between native training and DLIO (with `compute=True` and the pytorch data loader). Uses a two-sample KS test (p > 0.05) to assess distribution similarity.
+
+**Script:** `scripts/run_fidelity.sh`
+
+Runs 3 steps automatically:
+1. `resnet50_pure.py` — native PyTorch training with real data
+2. DLIO with `compute=True`, `communication=True`, pytorch data loader
+3. `fidelity_plot.py` — distribution comparison with KS tests
+
+```bash
+# Full pipeline
+bash scripts/run_fidelity.sh
+
+# Customize
+bash scripts/run_fidelity.sh --num-steps 50 --config resnet_h100
+```
+
+Output plots in `results/fidelity/`:
+- `fidelity_boxplots.png` — side-by-side box plots for forward, backward, compute (with KS p-values)
+- `fidelity_relative_diff.png` — horizontal bar chart of % difference per event
+- `forward_pass_per_step.png`, `backward_pass_per_step.png`, `compute_per_step.png` — per-step overlays
 
 ## Output
 

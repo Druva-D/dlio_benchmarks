@@ -1,3 +1,7 @@
 plots/
 __pycache__/
 *.pyc
+*.pfw
+*.pfw.gz
+results/
+dft.log
