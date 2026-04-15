@@ -1,9 +1,15 @@
 """
 Pure PyTorch ResNet50 training with dftracer instrumentation.
-No DLIO dependencies. Loads real JPEG data from disk using a PyTorch DataLoader,
-matching the same dataset used by the DLIO configs (e.g. resnet_h100.yaml).
+No DLIO dependencies. Loads real JPEG data from disk via a PyTorch DataLoader.
 
-Logs data_loading, forward_pass, backward_pass, and compute events per step.
+Matches DLIO's resnet.py compute behavior exactly:
+  - Reader produces (max_dimension, max_dimension) uint8 arrays per sample
+    where max_dimension = int(sqrt(record_length_bytes_resize))
+  - validate_data: (B, H, W) -> unsqueeze(1).repeat(1,3,1,1) -> (B, 3, H, W)
+  - BATCH_SIZE_FACTOR=4 slices batch from 200 -> 50
+  - SGD(lr=1, momentum=1, weight_decay=1)
+  - CrossEntropyLoss with zeros((B, 1000)) target
+  - MaxPool2d(3, stride=2) without padding
 
 Usage:
     bash scripts/run_resnet50_pure.sh
@@ -11,46 +17,59 @@ Usage:
 """
 
 import argparse
+import math
 import os
 
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
-from torchvision import transforms
-from PIL import Image
 
 from dftracer.python.ai_common import dftracer
 
 
+BATCH_SIZE_FACTOR = 4
+
+
 # -- Dataset -----------------------------------------------------------------
 
-class JPEGDataset(Dataset):
-    """Loads JPEG images from a flat directory."""
+class DLIOStyleDataset(Dataset):
+    """Mimics DLIO's pytorch reader: reads JPEG files from disk, but returns
+    a fixed-size (max_dimension, max_dimension) uint8 array per sample.
 
-    def __init__(self, data_dir, transform=None, max_files=None):
+    DLIO's reader calls open/read/preprocess on the file (triggering real I/O),
+    then returns resized_image which is a pre-allocated random array.  We do
+    the same: read the file to generate real I/O traffic, then return a
+    random array of the correct shape.
+    """
+
+    def __init__(self, data_dir, max_dimension, max_files=None):
         self.data_dir = data_dir
-        self.transform = transform
+        self.max_dimension = max_dimension
         self.files = sorted(
             f for f in os.listdir(data_dir)
             if f.lower().endswith((".jpeg", ".jpg"))
         )
         if max_files is not None:
             self.files = self.files[:max_files]
+        # Pre-allocated resized_image, same as DLIO's config.resized_image
+        self._resized_image = np.random.randint(
+            255, size=(max_dimension, max_dimension), dtype=np.uint8)
 
     def __len__(self):
         return len(self.files)
 
     def __getitem__(self, idx):
         path = os.path.join(self.data_dir, self.files[idx])
-        img = Image.open(path).convert("RGB")
-        if self.transform:
-            img = self.transform(img)
-        # Synthetic label (we only care about I/O + compute timing)
-        label = idx % 1000
-        return img, label
+        # Read the file to generate real disk I/O (matching DLIO's reader)
+        with open(path, "rb") as f:
+            _ = f.read()
+        # Return the fixed resized_image (same as DLIO's resize())
+        return torch.from_numpy(self._resized_image.copy())
 
 
 # -- ResNet50 Bottleneck Block -----------------------------------------------
+# Matches DLIO's ResNet50Block in resnet.py exactly.
 
 class Bottleneck(nn.Module):
     expansion = 4
@@ -81,6 +100,7 @@ class Bottleneck(nn.Module):
 
 
 # -- ResNet50 ----------------------------------------------------------------
+# MaxPool2d without padding, matching DLIO's max_pool2d(3, stride=2).
 
 class ResNet50(nn.Module):
     def __init__(self, num_classes=1000):
@@ -90,7 +110,7 @@ class ResNet50(nn.Module):
         self.conv1 = nn.Conv2d(3, 64, 7, stride=2, padding=3, bias=False)
         self.bn1 = nn.BatchNorm2d(64)
         self.relu = nn.ReLU(inplace=True)
-        self.maxpool = nn.MaxPool2d(3, stride=2, padding=1)
+        self.maxpool = nn.MaxPool2d(3, stride=2)  # No padding, matching DLIO
 
         self.layer1 = self._make_layer(64, 3, stride=1)
         self.layer2 = self._make_layer(128, 4, stride=2)
@@ -126,6 +146,36 @@ class ResNet50(nn.Module):
         return x
 
 
+# -- validate_data (matches DLIO resnet.py) ----------------------------------
+
+def validate_data(data, num_classes=1000):
+    """Reshape data exactly like DLIO's ResNet50.validate_data.
+
+    Input:  (B, H, W) uint8 tensor from the reader
+    Output: input_data (B, 3, H, W) float, target (B, num_classes) zeros
+    """
+    if len(data.shape) == 3:
+        # (B, H, W) -> (B, 3, H, W) — duplicate single channel to 3
+        data = data.unsqueeze(1).repeat(1, 3, 1, 1)
+    elif len(data.shape) == 2:
+        data = data.unsqueeze(1).unsqueeze(2).repeat(1, 3, 1, 1)
+    input_data = data.float()
+    target = torch.zeros((input_data.shape[0], num_classes))
+    return input_data, target
+
+
+# -- transform (matches DLIO torch_layer.py) ---------------------------------
+
+def transform(input_data, target, device):
+    """Slice batch by BATCH_SIZE_FACTOR and move to device."""
+    if BATCH_SIZE_FACTOR > 1:
+        samples = input_data.shape[0] // BATCH_SIZE_FACTOR
+        if samples > 0:
+            input_data = input_data[:samples]
+            target = target[:samples]
+    return input_data.to(device), target.to(device)
+
+
 # -- Main --------------------------------------------------------------------
 
 def main():
@@ -134,12 +184,14 @@ def main():
                         default="/home/dlio/dlio_shared/dlio_benchmark/new_data/resnet40/train",
                         help="Path to training JPEG directory")
     parser.add_argument("--num-steps", type=int, default=20)
-    parser.add_argument("--batch-size", type=int, default=50,
-                        help="Batch size (default: 50; DLIO config uses 200 but split across workers)")
-    parser.add_argument("--img-size", type=int, default=224,
-                        help="Resize images to this size (default: 224)")
+    parser.add_argument("--batch-size", type=int, default=200,
+                        help="Batch size before BATCH_SIZE_FACTOR (default: 200)")
+    parser.add_argument("--record-length-resize", type=int, default=150528,
+                        help="record_length_bytes_resize from DLIO config (default: 150528)")
     parser.add_argument("--num-workers", type=int, default=4,
                         help="DataLoader worker processes (default: 4)")
+    parser.add_argument("--max-files", type=int, default=None,
+                        help="Max files to use from data dir (default: all)")
     parser.add_argument("--trace-name", default="resnet50_pure",
                         help="Output pfw filename prefix (default: resnet50_pure)")
     args = parser.parse_args()
@@ -149,40 +201,37 @@ def main():
 
     if not os.path.isdir(args.data_dir):
         print(f"Error: data directory not found: {args.data_dir}")
-        print("Generate data first: bash scripts/generate_data.sh resnet_h100")
+        print("Generate data first: bash scripts/generate_data.sh resnet_pt")
         return
 
-    # -- DataLoader -----------------------------------------------------------
-    transform = transforms.Compose([
-        transforms.Resize((args.img_size, args.img_size)),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                             std=[0.229, 0.224, 0.225]),
-    ])
+    max_dimension = int(math.sqrt(args.record_length_resize))
+    effective_batch = args.batch_size // BATCH_SIZE_FACTOR
 
-    dataset = JPEGDataset(args.data_dir, transform=transform)
+    # -- DataLoader -----------------------------------------------------------
+    dataset = DLIOStyleDataset(args.data_dir, max_dimension,
+                               max_files=args.max_files)
     dataloader = DataLoader(
         dataset,
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
-        pin_memory=(device == "cuda"),
+        pin_memory=False,  # DLIO uses pin_memory: false
         drop_last=True,
     )
 
-    batch_size = args.batch_size
-    img_size = args.img_size
     num_classes = 1000
     num_steps = args.num_steps
 
     model = ResNet50(num_classes=num_classes).to(device)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.01, momentum=0.9,
-                                weight_decay=1e-4)
+    # Match DLIO: SGD(lr=1, momentum=1, weight_decay=1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=1, momentum=1,
+                                weight_decay=1)
     loss_fn = nn.CrossEntropyLoss()
 
     print(f"Model params: {sum(p.numel() for p in model.parameters()):,}")
-    print(f"Dataset: {len(dataset)} images from {args.data_dir}")
-    print(f"Batch size: {batch_size}, Image: {img_size}x{img_size}, Workers: {args.num_workers}")
+    print(f"Dataset: {len(dataset)} files from {args.data_dir}")
+    print(f"Batch size: {args.batch_size} -> {effective_batch} (BATCH_SIZE_FACTOR={BATCH_SIZE_FACTOR})")
+    print(f"Input shape: ({effective_batch}, 3, {max_dimension}, {max_dimension})")
     print(f"Steps: {num_steps}\n")
 
     # -- dftracer init --------------------------------------------------------
@@ -197,25 +246,35 @@ def main():
         td0 = dft.get_time()
 
         try:
-            x, target = next(data_iter)
+            batch = next(data_iter)
         except StopIteration:
             data_iter = iter(dataloader)
-            x, target = next(data_iter)
+            batch = next(data_iter)
 
-        x = x.to(device, non_blocking=True)
-        target = target.to(device, non_blocking=True)
+        # validate_data: (B, H, W) -> (B, 3, H, W) + zeros target
+        x, target = validate_data(batch, num_classes)
+        # transform: slice by BATCH_SIZE_FACTOR, move to device
+        x, target = transform(x, target, device)
+
         if device == "cuda":
             torch.cuda.synchronize()
         td1 = dft.get_time()
         dft.log_event("data_loading", "ResNet50", int(td0), int(td1 - td0),
                       {"step": (0, step)}, {}, {})
 
-        # compute
-        tc0 = dft.get_time()
+        # compute (matches DLIO's PyTorchLayers.compute)
+        # Sync before each timing point so dft.get_time() captures real GPU
+        # execution time, not just kernel launch overhead.  The syncs sit
+        # inside the compute section where the GPU is the bottleneck and the
+        # CPU is idle anyway, so they don't reduce throughput — data-loading
+        # still overlaps with GPU work between steps.
 
-        # forward
-        t0 = dft.get_time()
-        optimizer.zero_grad()
+        # forward (matches DLIO's forward_pass)
+        if device == "cuda":
+            torch.cuda.synchronize()
+        tc0 = dft.get_time()
+        t0 = tc0
+        model.zero_grad()
         pred = model(x)
         loss = loss_fn(pred, target)
         if device == "cuda":
@@ -224,7 +283,7 @@ def main():
         dft.log_event("forward_pass", "ResNet50", int(t0), int(t1 - t0),
                       {"step": (0, step)}, {}, {})
 
-        # backward
+        # backward (matches DLIO's backward_pass)
         t2 = dft.get_time()
         loss.backward()
         optimizer.step()

@@ -16,8 +16,8 @@ set -e
 
 # ── Parse arguments ──────────────────────────────────────────────────────────
 NUM_STEPS=20
-CONFIG="resnet_h100"
-BATCH_SIZE=50
+CONFIG="resnet_pt"
+BATCH_SIZE=200
 DATA_DIR="/home/dlio/dlio_shared/dlio_benchmark/new_data/resnet40/train"
 OUTPUT_DIR="results/fidelity"
 

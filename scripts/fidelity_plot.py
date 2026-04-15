@@ -44,11 +44,13 @@ EVENTS = ["forward_pass", "backward_pass", "compute"]
 # Pure training: events are logged with name directly
 PURE_EVENTS = set(EVENTS)
 
-# DLIO event mapping
+# DLIO event mapping — use the manually logged events from train_step
+# (which have cuda.synchronize), not the @dlp.log decorator events
+# (which measure unsynchronized CPU launch time).
 DLIO_EVENT_MAP = {
     ("ai_framework", "TorchFramework.compute"): "compute",
-    ("PyTorchLayers", "PyTorchLayers.forward_pass"): "forward_pass",
-    ("PyTorchLayers", "PyTorchLayers.backward_pass"): "backward_pass",
+    ("PyTorchLayers", "forward_pass"): "forward_pass",
+    ("PyTorchLayers", "backward_pass"): "backward_pass",
 }
 
 

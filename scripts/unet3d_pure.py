@@ -1,10 +1,16 @@
 """
 Pure PyTorch UNet3D training with dftracer instrumentation.
-No DLIO dependencies. Logs forward_pass, backward_pass, and compute events.
+No DLIO dependencies. Matches DLIO's unet3d.py architecture exactly:
+  - Filters: [32, 64, 128, 256, 320]
+  - InstanceNorm3d (not BatchNorm3d)
+  - Downsampling via strided Conv3d (not MaxPool3d)
+  - Separate bottleneck block
+  - Each conv block: Conv3d + InstanceNorm3d + ReLU
+  - Optimizer: Adam(lr=1e-4)
+  - ConvTranspose3d for upsampling with skip connection padding
 
 Usage:
     bash scripts/run_unet3d_pure.sh
-    # or directly (with dftracer env vars set):
     python scripts/unet3d_pure.py [--num-steps N] [--batch-size B] [--vol-size S]
 """
 
@@ -12,84 +18,111 @@ import argparse
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from dftracer.python.ai_common import dftracer
 
 
-# -- UNet3D Building Blocks --------------------------------------------------
+# -- UNet3D Building Blocks (matching DLIO's unet3d.py) ----------------------
 
-class DoubleConv3d(nn.Module):
-    def __init__(self, in_ch, out_ch):
+class ConvBlock3D(nn.Module):
+    """Conv3d + InstanceNorm3d + ReLU (matches DLIO's ConvBlock3D)."""
+    def __init__(self, in_ch, out_ch, stride=1):
         super().__init__()
-        self.block = nn.Sequential(
-            nn.Conv3d(in_ch, out_ch, 3, padding=1, bias=False),
-            nn.BatchNorm3d(out_ch),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(out_ch, out_ch, 3, padding=1, bias=False),
-            nn.BatchNorm3d(out_ch),
-            nn.ReLU(inplace=True),
-        )
+        self.conv = nn.Conv3d(in_ch, out_ch, 3, stride=stride, padding=1, bias=False)
+        self.norm = nn.InstanceNorm3d(out_ch, affine=True)
+        self.relu = nn.ReLU(inplace=True)
 
     def forward(self, x):
-        return self.block(x)
+        return self.relu(self.norm(self.conv(x)))
 
 
-class Down(nn.Module):
+class InputBlock(nn.Module):
+    """Two ConvBlock3D (matches DLIO's InputBlock)."""
     def __init__(self, in_ch, out_ch):
         super().__init__()
-        self.block = nn.Sequential(
-            nn.MaxPool3d(2),
-            DoubleConv3d(in_ch, out_ch),
-        )
+        self.conv1 = ConvBlock3D(in_ch, out_ch)
+        self.conv2 = ConvBlock3D(out_ch, out_ch)
 
     def forward(self, x):
-        return self.block(x)
+        return self.conv2(self.conv1(x))
 
 
-class Up(nn.Module):
+class DownsampleBlock(nn.Module):
+    """Strided ConvBlock3D + ConvBlock3D (matches DLIO's DownsampleBlock)."""
     def __init__(self, in_ch, out_ch):
         super().__init__()
-        self.up = nn.ConvTranspose3d(in_ch, in_ch // 2, kernel_size=2, stride=2)
-        self.conv = DoubleConv3d(in_ch, out_ch)
+        self.conv1 = ConvBlock3D(in_ch, out_ch, stride=2)
+        self.conv2 = ConvBlock3D(out_ch, out_ch)
+
+    def forward(self, x):
+        return self.conv2(self.conv1(x))
+
+
+class UpsampleBlock(nn.Module):
+    """ConvTranspose3d + concat skip + two ConvBlock3D (matches DLIO's UpsampleBlock)."""
+    def __init__(self, in_ch, out_ch):
+        super().__init__()
+        self.upsample = nn.ConvTranspose3d(in_ch, out_ch, kernel_size=2, stride=2, padding=0)
+        self.conv1 = ConvBlock3D(2 * out_ch, out_ch)
+        self.conv2 = ConvBlock3D(out_ch, out_ch)
 
     def forward(self, x, skip):
-        x = self.up(x)
-        x = torch.cat([skip, x], dim=1)
-        return self.conv(x)
+        x = self.upsample(x)
+        # Handle size mismatches (matching DLIO's pad/crop logic)
+        if x.shape[2:] != skip.shape[2:]:
+            target = [max(a, b) for a, b in zip(x.shape[2:], skip.shape[2:])]
+            if any(x.shape[i+2] < target[i] for i in range(3)):
+                pad = []
+                for i in reversed(range(3)):
+                    pad.extend([0, target[i] - x.shape[i+2]])
+                x = F.pad(x, pad)
+            x = x[:, :, :target[0], :target[1], :target[2]]
+            if any(skip.shape[i+2] < target[i] for i in range(3)):
+                pad = []
+                for i in reversed(range(3)):
+                    pad.extend([0, target[i] - skip.shape[i+2]])
+                skip = F.pad(skip, pad)
+            skip = skip[:, :, :target[0], :target[1], :target[2]]
+        x = torch.cat((x, skip), dim=1)
+        return self.conv2(self.conv1(x))
 
 
-# -- UNet3D ------------------------------------------------------------------
+# -- UNet3D (matching DLIO's architecture) -----------------------------------
 
 class UNet3D(nn.Module):
-    def __init__(self, in_channels=1, num_classes=3, base_features=32):
+    def __init__(self, in_channels=1, num_classes=3):
         super().__init__()
-        f = base_features
+        filters = [32, 64, 128, 256, 320]
 
-        self.inc = DoubleConv3d(in_channels, f)
-        self.down1 = Down(f, f * 2)
-        self.down2 = Down(f * 2, f * 4)
-        self.down3 = Down(f * 4, f * 8)
-        self.down4 = Down(f * 8, f * 16)
+        self.input_block = InputBlock(in_channels, filters[0])
 
-        self.up1 = Up(f * 16, f * 8)
-        self.up2 = Up(f * 8, f * 4)
-        self.up3 = Up(f * 4, f * 2)
-        self.up4 = Up(f * 2, f)
+        self.down_blocks = nn.ModuleList()
+        for i in range(len(filters) - 1):
+            self.down_blocks.append(DownsampleBlock(filters[i], filters[i+1]))
 
-        self.outc = nn.Conv3d(f, num_classes, 1)
+        self.bottleneck = InputBlock(filters[-1], filters[-1])
+
+        self.up_blocks = nn.ModuleList()
+        for i in range(len(filters) - 1, 0, -1):
+            self.up_blocks.append(UpsampleBlock(filters[i], filters[i-1]))
+
+        self.output_layer = nn.Conv3d(filters[0], num_classes, 1, bias=True)
 
     def forward(self, x):
-        x1 = self.inc(x)
-        x2 = self.down1(x1)
-        x3 = self.down2(x2)
-        x4 = self.down3(x3)
-        x5 = self.down4(x4)
+        x = self.input_block(x)
 
-        x = self.up1(x5, x4)
-        x = self.up2(x, x3)
-        x = self.up3(x, x2)
-        x = self.up4(x, x1)
-        return self.outc(x)
+        skips = []
+        for down in self.down_blocks:
+            skips.append(x)
+            x = down(x)
+
+        x = self.bottleneck(x)
+
+        for up, skip in zip(self.up_blocks, reversed(skips)):
+            x = up(x, skip)
+
+        return self.output_layer(x)
 
 
 # -- Main --------------------------------------------------------------------
@@ -114,8 +147,8 @@ def main():
     num_steps = args.num_steps
 
     model = UNet3D(in_channels=in_channels, num_classes=num_classes).to(device)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.01, momentum=0.9,
-                                weight_decay=1e-4)
+    # Match DLIO: Adam(lr=1e-4)
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
     loss_fn = nn.CrossEntropyLoss()
 
     print(f"Model params: {sum(p.numel() for p in model.parameters()):,}")
@@ -133,13 +166,17 @@ def main():
                                (batch_size, vol_size, vol_size, vol_size),
                                device=device)
 
-        if device == "cuda":
-            torch.cuda.synchronize()
-
-        tc0 = dft.get_time()
+        # Sync before each timing point so dft.get_time() captures real GPU
+        # execution time, not just kernel launch overhead.  The syncs sit
+        # inside the compute section where the GPU is the bottleneck and the
+        # CPU is idle anyway, so they don't reduce throughput — data-loading
+        # still overlaps with GPU work between steps.
 
         # forward
-        t0 = dft.get_time()
+        if device == "cuda":
+            torch.cuda.synchronize()
+        tc0 = dft.get_time()
+        t0 = tc0
         optimizer.zero_grad()
         pred = model(x)
         loss = loss_fn(pred, target)
