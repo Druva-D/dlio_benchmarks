@@ -700,7 +700,7 @@ def create_timeline_visualization(events_dict: Dict[str, List[Event]], output_di
 
         display_name = EVENT_MAPPINGS[event_type].display_name
         ax.set_title(f"{display_name} (n={len(events)})", fontsize=12, fontweight='bold')
-        ax.set_ylabel("TID", fontsize=10)
+        ax.set_ylabel("Thread ID", fontsize=10)
         ax.grid(axis='x', alpha=0.3, linestyle='--')
 
         if len(tids) <= 20:
@@ -709,7 +709,7 @@ def create_timeline_visualization(events_dict: Dict[str, List[Event]], output_di
         else:
             ax.set_yticks([])
 
-    axes[-1].set_xlabel('Time (μs, normalized)', fontsize=12)
+    axes[-1].set_xlabel('Wall-Clock Time (μs, normalized to first event)', fontsize=12)
     axes[0].set_xlim(0, max_time - min_time)
 
     plt.tight_layout()
@@ -864,9 +864,9 @@ def create_overlap_statistics_plots(compute_getitem_map: Dict[Event, List[Event]
     if compute_getitem_map:
         getitem_counts = [len(getitems) for getitems in compute_getitem_map.values()]
         ax1.hist(getitem_counts, bins=30, color='red', alpha=0.7, edgecolor='black')
-        ax1.set_xlabel('Number of Overlapping Getitems', fontsize=12)
-        ax1.set_ylabel('Frequency', fontsize=12)
-        ax1.set_title('Getitems Overlapping with Compute Events', fontsize=13, fontweight='bold')
+        ax1.set_xlabel('Concurrent Data Loading Operations', fontsize=12)
+        ax1.set_ylabel('Number of Compute Events', fontsize=12)
+        ax1.set_title('Data Loading Concurrency During Compute', fontsize=13, fontweight='bold')
         ax1.grid(axis='y', alpha=0.3, linestyle='--')
     else:
         ax1.text(0.5, 0.5, 'No compute-getitem overlaps', ha='center', va='center',
@@ -877,9 +877,9 @@ def create_overlap_statistics_plots(compute_getitem_map: Dict[Event, List[Event]
     if yield_getitem_map:
         getitem_counts = [len(getitems) for getitems in yield_getitem_map.values()]
         ax2.hist(getitem_counts, bins=30, color='green', alpha=0.7, edgecolor='black')
-        ax2.set_xlabel('Number of Overlapping Getitems', fontsize=12)
-        ax2.set_ylabel('Frequency', fontsize=12)
-        ax2.set_title('Getitems Overlapping with Yield Events', fontsize=13, fontweight='bold')
+        ax2.set_xlabel('Concurrent Data Loading Operations', fontsize=12)
+        ax2.set_ylabel('Number of Yield Events', fontsize=12)
+        ax2.set_title('Data Loading Concurrency During Batch Yield', fontsize=13, fontweight='bold')
         ax2.grid(axis='y', alpha=0.3, linestyle='--')
     else:
         ax2.text(0.5, 0.5, 'No yield-getitem overlaps', ha='center', va='center',
@@ -891,9 +891,9 @@ def create_overlap_statistics_plots(compute_getitem_map: Dict[Event, List[Event]
         overlap_counts = [len(overlaps) for overlaps in getitem_overlap_map.values() if overlaps]
         if overlap_counts:
             ax3.hist(overlap_counts, bins=30, color='blue', alpha=0.7, edgecolor='black')
-            ax3.set_xlabel('Number of Overlapping Getitems', fontsize=12)
-            ax3.set_ylabel('Frequency', fontsize=12)
-            ax3.set_title('Getitem-to-Getitem Overlaps', fontsize=13, fontweight='bold')
+            ax3.set_xlabel('Concurrent Data Loading Operations (Cross-Worker)', fontsize=12)
+            ax3.set_ylabel('Number of Events', fontsize=12)
+            ax3.set_title('Inter-Worker Data Loading Overlap', fontsize=13, fontweight='bold')
             ax3.grid(axis='y', alpha=0.3, linestyle='--')
         else:
             ax3.text(0.5, 0.5, 'No getitem-getitem overlaps', ha='center', va='center',
@@ -912,18 +912,18 @@ def create_overlap_statistics_plots(compute_getitem_map: Dict[Event, List[Event]
         labels = []
         if compute_concurrent:
             data_to_plot.append(compute_concurrent)
-            labels.append('During Compute')
+            labels.append('During\nCompute')
         if yield_concurrent:
             data_to_plot.append(yield_concurrent)
-            labels.append('During Yield')
+            labels.append('During\nBatch Yield')
 
         bp = ax4.boxplot(data_to_plot, labels=labels, patch_artist=True, whis=[5, 95])
         for patch, color in zip(bp['boxes'], ['red', 'green'][:len(data_to_plot)]):
             patch.set_facecolor(color)
             patch.set_alpha(0.7)
 
-        ax4.set_ylabel('Max Concurrent Getitems', fontsize=12)
-        ax4.set_title('Concurrent Getitems During Compute/Yield', fontsize=13, fontweight='bold')
+        ax4.set_ylabel('Max Concurrent Data Loading Operations', fontsize=12)
+        ax4.set_title('Peak Data Loading Concurrency During Training Phases', fontsize=13, fontweight='bold')
         ax4.grid(axis='y', alpha=0.3, linestyle='--')
     else:
         ax4.text(0.5, 0.5, 'No concurrency data', ha='center', va='center',

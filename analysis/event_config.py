@@ -15,6 +15,7 @@ class EventMatcher:
     name: object  # Name field to match (str, list of str, or None to match any name)
     display_name: str  # Human-readable name for display
     cat_prefix: bool = False  # If True, match cat by prefix instead of exact match
+    name_substring: bool = False  # If True, match name by substring instead of exact match
 
 
 # Event type mappings - maps from a logical event type to matching criteria
@@ -65,6 +66,21 @@ EVENT_MAPPINGS: Dict[str, EventMatcher] = {
         name='MEMCPY_DtoD',
         display_name='Memcpy DtoD'
     ),
+    # NCCL collective operations (matched by kernel name substring)
+    'nccl_allreduce': EventMatcher(
+        cat='CUDA_KERNEL_',
+        name='AllReduce',
+        display_name='NCCL AllReduce',
+        cat_prefix=True,
+        name_substring=True
+    ),
+    'nccl_broadcast': EventMatcher(
+        cat='CUDA_KERNEL_',
+        name='Broadcast',
+        display_name='NCCL Broadcast',
+        cat_prefix=True,
+        name_substring=True
+    ),
     # CUPTI CUDA kernel events (all kernel launches)
     'cuda_kernel': EventMatcher(
         cat='CUDA_KERNEL_',
@@ -106,7 +122,16 @@ def matches_event(event_data: dict, matcher: EventMatcher) -> bool:
         return True
 
     # Check name (can be single string or list)
-    event_name = event_data.get('name')
+    event_name = event_data.get('name', '')
+
+    # Substring matching (for NCCL kernels with mangled names)
+    if matcher.name_substring:
+        if isinstance(matcher.name, list):
+            return any(substr in event_name for substr in matcher.name)
+        else:
+            return matcher.name in event_name
+
+    # Exact matching
     if isinstance(matcher.name, list):
         return event_name in matcher.name
     else:
@@ -162,6 +187,8 @@ OVERLAP_ANALYSIS_EVENTS = [
     'memory_transfer',
     'forward_pass',
     'backward_pass',
+    'nccl_allreduce',
+    'nccl_broadcast',
     'memcpy_htod',
     'memcpy_dtoh',
     'memcpy_dtod',

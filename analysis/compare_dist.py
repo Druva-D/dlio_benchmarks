@@ -21,6 +21,23 @@ warnings.filterwarnings('ignore')
 # Import event configuration
 from event_config import EVENT_MAPPINGS, matches_event, get_event_types, get_display_name
 
+# Human-readable labels for run configurations (used on x-axis)
+RUN_LABEL_MAP = {
+    'r1_comp_data': 'Full Pipeline\n(Disk I/O)',
+    'r2_comp_loadmem': 'Memory-Preload\n(No Disk I/O)',
+    'r3_comp_synth': 'Synthetic\n(No I/O Workers)',
+    'comp_data': 'Full Pipeline\n(Disk I/O)',
+    'comp_loadmem': 'Memory-Preload\n(No Disk I/O)',
+    'comp_synth': 'Synthetic\n(No I/O Workers)',
+}
+
+def get_run_label(name: str) -> str:
+    """Map a run name to a human-readable label for plot axes."""
+    for key, label in RUN_LABEL_MAP.items():
+        if key in name:
+            return label
+    return name
+
 # Dask for parallel processing
 try:
     from dask import delayed, compute
@@ -860,11 +877,11 @@ def create_boxplots(data_dict: Dict[str, Dict[str, List[float]]], output_prefix:
             y_max = p95 + y_margin
             ax.set_ylim(y_min, y_max)
 
-        ax.set_xlabel('Input', fontsize=12)
+        ax.set_xlabel('Data Loader Configuration', fontsize=12)
         ax.set_ylabel('Duration (μs)', fontsize=12)
         ax.set_title(title, fontsize=14, fontweight='bold')
         ax.grid(axis='y', alpha=0.3, linestyle='--')
-        ax.tick_params(axis='x', rotation=45)
+        ax.tick_params(axis='x', rotation=0, labelsize=9)
 
         plt.tight_layout()
         output_path = os.path.join(plots_dir, output_filename)
@@ -881,13 +898,13 @@ def create_boxplots(data_dict: Dict[str, Dict[str, List[float]]], output_prefix:
             event_durations = data_dict[name].get(event_type, [])
             if len(event_durations) > 0:
                 event_data_filtered.append(np.array(event_durations))
-                event_labels.append(name)
-        
+                event_labels.append(get_run_label(name))
+
         if event_data_filtered:
             display_name = get_display_name(event_type)
             filename_suffix = "_nylim" if disable_ylim else ""
             create_single_boxplot(event_data_filtered, event_labels,
-                                 f'{display_name} Duration Distribution', 
+                                 f'{display_name} Duration Distribution',
                                  f'{event_type}_boxplot{filename_suffix}.png', colors)
 
     print(f"\nBox plots saved to: {plots_dir}")
@@ -920,8 +937,8 @@ def create_boxplots(data_dict: Dict[str, Dict[str, List[float]]], output_prefix:
             ax.set_ylim(y_min, y_max)
 
         ax.set_xticks(range(len(labels)))
-        ax.set_xticklabels(labels, rotation=45, ha='right')
-        ax.set_xlabel('Input', fontsize=12)
+        ax.set_xticklabels(labels, rotation=0, ha='center', fontsize=9)
+        ax.set_xlabel('Data Loader Configuration', fontsize=12)
         ax.set_ylabel('Duration (μs)', fontsize=12)
         ax.set_title(title, fontsize=14, fontweight='bold')
         ax.grid(axis='y', alpha=0.3, linestyle='--')
@@ -941,7 +958,7 @@ def create_boxplots(data_dict: Dict[str, Dict[str, List[float]]], output_prefix:
             event_durations = data_dict[name].get(event_type, [])
             if len(event_durations) > 0:
                 event_data_filtered.append(np.array(event_durations))
-                event_labels.append(name)
+                event_labels.append(get_run_label(name))
         
         if event_data_filtered:
             display_name = get_display_name(event_type)
@@ -991,7 +1008,7 @@ def create_distribution_line_plots(data_dict: Dict[str, Dict[str, List[float]]],
             bin_centers = (bins[:-1] + bins[1:]) / 2
 
             # Plot as line
-            ax.plot(bin_centers, counts, label=name, linewidth=2, color=colors[color_idx])
+            ax.plot(bin_centers, counts, label=get_run_label(name).replace('\n', ' '), linewidth=2, color=colors[color_idx])
 
         ax.set_xlabel('Duration (μs)', fontsize=12)
         ax.set_ylabel('Probability Density', fontsize=12)
@@ -1226,7 +1243,7 @@ def _create_transfer_size_plots(data_dict: Dict[str, Dict[str, List[float]]], ou
             if bytes_data:
                 # Convert to KB for readability
                 data_list.append(np.array(bytes_data) / 1024.0)
-                labels.append(name)
+                labels.append(get_run_label(name))
 
         if not data_list:
             continue
