@@ -1,0 +1,17 @@
+diff --git a/src/dftracer/core/function/cuda/intercept.cpp b/src/dftracer/core/function/cuda/intercept.cpp
+index d6261e6..3268372 100644
+--- a/src/dftracer/core/function/cuda/intercept.cpp
++++ b/src/dftracer/core/function/cuda/intercept.cpp
+@@ -27,7 +27,12 @@
+ // 12.9 and 13.1.
+ // ─────────────────────────────────────────────────────────────────────────────
+ #if DFTRACER_CUDA_VERSION >= DFTRACER_GET_VERSION(13, 0, 0)
++#if DFTRACER_CUDA_VERSION >= DFTRACER_GET_VERSION(13, 1, 0)
+ #define DFT_CUPTI_KERNEL_T CUpti_ActivityKernel11
++#else
++// CUDA 13.0 ships Kernel10; Kernel11 first appears in CUDA 13.1.
++#define DFT_CUPTI_KERNEL_T CUpti_ActivityKernel10
++#endif
+ #define DFT_CUPTI_MEMCPY_T CUpti_ActivityMemcpy6
+ #define DFT_CUPTI_MEMCPY_P2P_T CUpti_ActivityMemcpyPtoP4
+ #define DFT_CUPTI_MEMSET_T CUpti_ActivityMemset4

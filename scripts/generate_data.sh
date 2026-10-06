@@ -10,15 +10,15 @@ set -e
 set -x
 
 WORKLOAD="${1:-resnet_pt}"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-DLIO_DIR="$(dirname "$SCRIPT_DIR")/../dlio_benchmark"
-
-CONDA_ENV_PATH="/home/dlio/dlio_shared/miniconda3/envs/dlio"
-TORCH_LIB_PATH="$CONDA_ENV_PATH/lib/python3.10/site-packages/torch/lib"
-DFTRACER_LIB_PATH="$CONDA_ENV_PATH/lib/python3.10/site-packages/dftracer/lib"
-NVIDIA_PKG_PATH="$CONDA_ENV_PATH/lib/python3.10/site-packages/nvidia"
-NVIDIA_LIB_PATHS=$(find "$NVIDIA_PKG_PATH" -maxdepth 2 -name lib -type d 2>/dev/null | tr '\n' ':')
-export LD_LIBRARY_PATH="$DFTRACER_LIB_PATH:$TORCH_LIB_PATH:${NVIDIA_LIB_PATHS}$LD_LIBRARY_PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/common_env.sh"
+DLIO_DIR="$DLIO_BENCHMARK_DIR"
+MPI_PREFIX="${MPI_PREFIX:-$CONDA_BASE_PATH}"
+NPROCS="${NPROCS:-1}"
+HOSTS="${HOSTS:-$(hostname):$NPROCS}"
+export PATH="$CONDA_ENV_PATH/bin:$PATH"
+export DFTRACER_LOG_LEVEL=DEBUG
+export DLIO_LOG_LEVEL=DEBUG
 
 echo "Generating data for workload: $WORKLOAD"
 
@@ -27,7 +27,11 @@ cp "$SCRIPT_DIR/../configs/${WORKLOAD}.yaml" \
    "$DLIO_DIR/dlio_benchmark/configs/workload/${WORKLOAD}.yaml"
 
 cd "$DLIO_DIR"
-/home/dlio/dlio_shared/miniconda3/envs/dlio/bin/dlio_benchmark \
+mpirun --prefix "$MPI_PREFIX" \
+    -np "$NPROCS" \
+    --host "$HOSTS" \
+    -x PATH -x LD_LIBRARY_PATH \
+    "$CONDA_ENV_PATH/bin/dlio_benchmark" \
     --config-dir dlio_benchmark/configs \
     workload=$WORKLOAD \
     ++workload.workflow.generate_data=True \

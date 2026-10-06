@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHARED_DIR="$(dirname "$SCRIPT_DIR")"
 
 DLIO_REPO="https://github.com/Druva-D/dlio_benchmark"
-DLIO_BRANCH="feat/m_analysis"
+DLIO_BRANCH="feat/compute_modelling"
 
 DLIO_DIR="$SHARED_DIR/dlio_benchmark"
 

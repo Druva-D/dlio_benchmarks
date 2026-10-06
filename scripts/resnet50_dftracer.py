@@ -249,7 +249,7 @@ def main():
 
     if not trace_file:
         print("Trace file not found!")
-        return
+        return 1
 
     print(f"Trace file: {trace_file}")
 

@@ -1,0 +1,13 @@
+[
+  {
+    "file": "/home/exouser/dlio_benchmark/artifacts/dftracer_cuda_gzip_20260930/run/trace-0-of-1-3dbf8de8bbb4ae93-fork.pfw.gz",
+    "status": "EMPTY child artifact; not a valid gzip stream"
+  },
+  {
+    "file": "/home/exouser/dlio_benchmark/artifacts/dftracer_cuda_gzip_20260930/run/trace-0-of-1-cc9d7ecf9ee332b4-app.pfw.gz",
+    "status": "PASS: gzip integrity and decompression",
+    "compressed_bytes": 1071155,
+    "uncompressed_bytes": 20333600,
+    "reduction_percent": 94.73
+  }
+]

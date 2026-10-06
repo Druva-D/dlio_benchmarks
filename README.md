@@ -127,3 +127,46 @@ Results are written to `dlio_benchmark/hydra_log/<model_name>/` and renamed as:
 ```
 
 Analysis plots are generated in `analysis/plots/<run_name>/`.
+
+
+## Debugging
+
+### `DFTracer was enabled but not available`
+
+This message means `DFTRACER_ENABLE=1` was detected, but Python could not import
+the native `dftracer.dftracer` extension. A common cause is having only the
+`pydftracer` Python wrapper installed. It can also happen when DFTracer was built
+for a different Python minor version, or when a launch script points to a
+hard-coded `pythonX.Y/site-packages` directory.
+
+Check the `dlio` environment with its own Python executable:
+
+```bash
+DLIO_PYTHON="$(conda info --base)/envs/dlio/bin/python"
+
+"$DLIO_PYTHON" -c 'import sys; print(sys.version)'
+"$DLIO_PYTHON" -m pip show dftracer pydftracer
+DFTRACER_ENABLE=1 "$DLIO_PYTHON" -c \
+  'import dftracer.dftracer; print("DFTracer native extension is available")'
+```
+
+If the last command fails with `ModuleNotFoundError`, install or rebuild the
+native DFTracer package with the same interpreter:
+
+```bash
+"$DLIO_PYTHON" -m pip install --upgrade --force-reinstall --no-cache-dir dftracer
+```
+
+Run the import check again before launching the workload. The launcher should
+also derive the site-packages directory from the environment's Python version,
+as `scripts/run_resnet50_dftracer.sh` does, instead of hard-coding `python3.10`
+or another version. Updating `LD_LIBRARY_PATH` alone cannot fix a missing native
+extension. If pip cannot build DFTracer on the system, follow the
+[DFTracer build instructions](https://dftracer.readthedocs.io/en/latest/build.html).
+
+
+## Local DFTracer CUDA validation
+
+See [the installation and DLIO trace guide](docs/dftracer-cuda.md) for the
+validated `dlio` conda setup, CUDA 13.0 compatibility patch, reproducible smoke
+run, complete event summary, and GPU timing limitations.

@@ -1,0 +1,591 @@
+{
+  "files": [
+    {
+      "path": "/home/exouser/dlio_benchmark/artifacts/dftracer_cuda_gzip_20260930/run/trace-0-of-1-3dbf8de8bbb4ae93-fork.pfw.gz",
+      "bytes": 0,
+      "events": 0,
+      "cuda_events": 0
+    },
+    {
+      "path": "/home/exouser/dlio_benchmark/artifacts/dftracer_cuda_gzip_20260930/run/trace-0-of-1-cc9d7ecf9ee332b4-app.pfw.gz",
+      "bytes": 1071155,
+      "events": 81296,
+      "cuda_events": 76970
+    }
+  ],
+  "total_events": 81296,
+  "cuda_events": 76970,
+  "categories": {
+    "CUDA_DRIVER_API": 20213,
+    "CUDA_KERNEL": 3310,
+    "CUDA_MEMCPY": 1545,
+    "CUDA_MEMORY": 1576,
+    "CUDA_MEMSET": 156,
+    "CUDA_OVERHEAD": 113,
+    "CUDA_RUNTIME_API": 49725,
+    "CUDA_SYNC": 332,
+    "TorchFramework": 8,
+    "ai_framework": 12,
+    "ai_root": 1,
+    "compute": 4,
+    "config": 11,
+    "data": 16,
+    "data_loader": 7,
+    "dataloader": 8,
+    "dftracer": 8,
+    "dlio_benchmark": 3,
+    "dynamo": 4164,
+    "generator": 17,
+    "pipeline": 2,
+    "reader": 33,
+    "storage": 32
+  },
+  "types": {
+    "1": 8,
+    "14": 76970,
+    "6": 4318
+  },
+  "phases": {
+    "1": 81290,
+    "4": 6
+  },
+  "dftracer_metadata": [
+    {
+      "id": 81290,
+      "name": "end",
+      "cat": "dftracer",
+      "type": 1,
+      "pid": 34913,
+      "tid": 34913,
+      "ts": 1790797550873045,
+      "dur": 0,
+      "ph": 1,
+      "args": {
+        "hhash": "0e34b40bc6ef40fe",
+        "app": {},
+        "used": {
+          "PYTHON": 1,
+          "CUDA": 1
+        },
+        "cfg": {
+          "enable": 1,
+          "metadata": 1,
+          "core_affinity": 0,
+          "time_metric": "US",
+          "io": 1,
+          "posix": 1,
+          "stdio": 1,
+          "compression": 1,
+          "trace_all_files": 0,
+          "tids": 1,
+          "bind_signals": 0,
+          "write_buffer_size": 16777216,
+          "trace_interval_ms": 1000,
+          "libuv_thread_count": 1,
+          "variorum_power": 1,
+          "aggregation_enable": 0,
+          "aggregation_type": "FULL",
+          "bind": 1,
+          "log_file": "/home/exouser/dlio_benchmark/artifacts/dftracer_cuda_gzip_20260930/run/trace-0-of-1-cc9d7ecf9ee332b4-app.pfw.gz"
+        },
+        "build": {
+          "mpi": 0,
+          "hdf5": 0,
+          "hip": 0,
+          "cuda": 1,
+          "finstrument": 0,
+          "variorum": 0
+        },
+        "num_events": 81289
+      }
+    }
+  ],
+  "top_names": {
+    "CUDA_DRIVER_API": [
+      [
+        "cuDevicePrimaryCtxGetState",
+        13361
+      ],
+      [
+        "cuKernelGetName",
+        2846
+      ],
+      [
+        "cuGetProcAddress_v2",
+        1794
+      ],
+      [
+        "cuDeviceGetAttribute",
+        556
+      ],
+      [
+        "cuCtxGetCurrent",
+        380
+      ],
+      [
+        "cuKernelGetFunction",
+        284
+      ],
+      [
+        "cuFuncGetAttribute",
+        284
+      ],
+      [
+        "cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
+        284
+      ],
+      [
+        "cuLaunchKernel",
+        284
+      ],
+      [
+        "cuLibraryGetKernel",
+        41
+      ]
+    ],
+    "CUDA_KERNEL": [
+      [
+        "_ZN5cudnn19engines_precompiled16nchwToNhwcKernelIfffLb0ELb1EL21c",
+        688
+      ],
+      [
+        "_ZN2at6native29vectorized_elementwise_kernelILi2ENS0_21CUDAFunct",
+        212
+      ],
+      [
+        "_ZN2at6native36batch_norm_collect_statistics_kernelINS0_3VarEfff",
+        212
+      ],
+      [
+        "_ZN2at6native49_GLOBAL__N__df1a5ba1_16_Normalization_cu_5c384587",
+        212
+      ],
+      [
+        "_ZN2at6native33batch_norm_transform_input_kernelIfffLb1EiEEvN5to",
+        212
+      ],
+      [
+        "_ZN2at6native26batch_norm_backward_kernelIfffiEEvN5torch10header",
+        212
+      ],
+      [
+        "_ZN2at6native29vectorized_elementwise_kernelILi4EZZZNS0_49_GLOBA",
+        196
+      ],
+      [
+        "_ZN2at6native29vectorized_elementwise_kernelILi4ENS0_13BinaryFun",
+        196
+      ],
+      [
+        "_ZN7cutlass7Kernel2I50cutlass_80_tensorop_s1688gemm_64x64_16x6_n",
+        188
+      ],
+      [
+        "_ZN5cudnn19engines_precompiled16nhwcToNchwKernelIfffLb1ELb0EL21c",
+        180
+      ]
+    ],
+    "CUDA_MEMCPY": [
+      [
+        "MemcpyDtoD",
+        1221
+      ],
+      [
+        "MemcpyHtoD",
+        324
+      ]
+    ],
+    "CUDA_MEMORY": [
+      [
+        "MemoryAllocation",
+        1576
+      ]
+    ],
+    "CUDA_MEMSET": [
+      [
+        "Memset",
+        156
+      ]
+    ],
+    "CUDA_OVERHEAD": [
+      [
+        "OverheadUnknown",
+        106
+      ],
+      [
+        "OverheadResource",
+        4
+      ],
+      [
+        "OverheadInstrumentation",
+        3
+      ]
+    ],
+    "CUDA_RUNTIME_API": [
+      [
+        "cudaGetDevice_v3020",
+        36656
+      ],
+      [
+        "cudaGetLastError_v3020",
+        4596
+      ],
+      [
+        "cudaLaunchKernel_v7000",
+        2846
+      ],
+      [
+        "cudaMemcpyAsync_v3020",
+        1545
+      ],
+      [
+        "cudaGetErrorString_v3020",
+        944
+      ],
+      [
+        "cudaPeekAtLastError_v3020",
+        811
+      ],
+      [
+        "cudaStreamIsCapturing_v10000",
+        406
+      ],
+      [
+        "cudaDeviceGetAttribute_v5000",
+        356
+      ],
+      [
+        "cudaStreamSynchronize_v3020",
+        320
+      ],
+      [
+        "cudaOccupancyMaxActiveBlocksPerMultiprocessor_v6050",
+        264
+      ]
+    ],
+    "CUDA_SYNC": [
+      [
+        "StreamSynchronize",
+        320
+      ],
+      [
+        "ContextSynchronize",
+        12
+      ]
+    ],
+    "TorchFramework": [
+      [
+        "forward_pass",
+        4
+      ],
+      [
+        "backward_pass",
+        4
+      ]
+    ],
+    "ai_framework": [
+      [
+        "TorchFramework.trace_object",
+        4
+      ],
+      [
+        "TorchFramework.is_nativeio_available",
+        3
+      ],
+      [
+        "TorchFramework.get_loader",
+        3
+      ],
+      [
+        "TorchFramework.__init__",
+        1
+      ],
+      [
+        "TorchFramework.init_loader",
+        1
+      ]
+    ],
+    "ai_root": [
+      [
+        "ai_root",
+        1
+      ]
+    ],
+    "compute": [
+      [
+        "compute",
+        4
+      ]
+    ],
+    "config": [
+      [
+        "ConfigArguments.get_global_map_index",
+        4
+      ],
+      [
+        "ConfigArguments.validate_communication",
+        2
+      ],
+      [
+        "ConfigArguments.derive_configurations",
+        2
+      ],
+      [
+        "ConfigArguments.reconfigure",
+        2
+      ],
+      [
+        "ConfigArguments.validate",
+        1
+      ]
+    ],
+    "data": [
+      [
+        "preprocess",
+        8
+      ],
+      [
+        "item",
+        8
+      ]
+    ],
+    "data_loader": [
+      [
+        "TorchDataLoader.__init__",
+        2
+      ],
+      [
+        "TorchDataset.worker_init",
+        1
+      ],
+      [
+        "TorchDataset.__init__",
+        1
+      ],
+      [
+        "TorchDataLoader.read",
+        1
+      ],
+      [
+        "TorchDataLoader.next",
+        1
+      ],
+      [
+        "TorchDataLoader.finalize",
+        1
+      ]
+    ],
+    "dataloader": [
+      [
+        "fetch.iter",
+        4
+      ],
+      [
+        "fetch.block",
+        4
+      ]
+    ],
+    "dftracer": [
+      [
+        "SH",
+        2
+      ],
+      [
+        "HH",
+        1
+      ],
+      [
+        "thread_name",
+        1
+      ],
+      [
+        "CM",
+        1
+      ],
+      [
+        "FH",
+        1
+      ],
+      [
+        "start",
+        1
+      ],
+      [
+        "end",
+        1
+      ]
+    ],
+    "dlio_benchmark": [
+      [
+        "DLIOBenchmark.__init__",
+        1
+      ],
+      [
+        "DLIOBenchmark.initialize",
+        1
+      ],
+      [
+        "DLIOBenchmark.finalize",
+        1
+      ]
+    ],
+    "dynamo": [
+      [
+        "function.getitem",
+        2124
+      ],
+      [
+        "function.detach.default",
+        392
+      ],
+      [
+        "function.add.Tensor",
+        340
+      ],
+      [
+        "function.convolution.default",
+        212
+      ],
+      [
+        "function._native_batch_norm_legit_functional.default",
+        212
+      ],
+      [
+        "function.native_batch_norm_backward.default",
+        212
+      ],
+      [
+        "function.convolution_backward.default",
+        212
+      ],
+      [
+        "function.relu.default",
+        196
+      ],
+      [
+        "function.threshold_backward.default",
+        196
+      ],
+      [
+        "function.t.default",
+        20
+      ]
+    ],
+    "generator": [
+      [
+        "loop.iter",
+        8
+      ],
+      [
+        "loop.yield",
+        8
+      ],
+      [
+        "JPEGGenerator.generate",
+        1
+      ]
+    ],
+    "pipeline": [
+      [
+        "train",
+        1
+      ],
+      [
+        "epoch.block",
+        1
+      ]
+    ],
+    "reader": [
+      [
+        "ImageReader.open",
+        8
+      ],
+      [
+        "ImageReader.get_sample",
+        8
+      ],
+      [
+        "ImageReader.close",
+        8
+      ],
+      [
+        "ImageReader.read_index",
+        8
+      ],
+      [
+        "ImageReader.__init__",
+        1
+      ]
+    ],
+    "storage": [
+      [
+        "FileStorage.get_uri",
+        22
+      ],
+      [
+        "FileStorage.__init__",
+        3
+      ],
+      [
+        "FileStorage.create_node",
+        3
+      ],
+      [
+        "FileStorage.walk_node",
+        2
+      ],
+      [
+        "FileStorage.create_namespace",
+        1
+      ],
+      [
+        "FileStorage.get_node",
+        1
+      ]
+    ]
+  },
+  "validation": "PASS: strict JSONL, finalized build.cuda=1, CUDA type=14, nonnegative timestamps/durations, runtime/kernel/memcpy present",
+  "cuda_timing": {
+    "CUDA_DRIVER_API": {
+      "events": 20213,
+      "zero_timestamp": 0,
+      "zero_duration": 15938
+    },
+    "CUDA_KERNEL": {
+      "events": 3310,
+      "zero_timestamp": 3310,
+      "zero_duration": 3310
+    },
+    "CUDA_MEMCPY": {
+      "events": 1545,
+      "zero_timestamp": 324,
+      "zero_duration": 1545
+    },
+    "CUDA_MEMORY": {
+      "events": 1576,
+      "zero_timestamp": 0,
+      "zero_duration": 1576
+    },
+    "CUDA_MEMSET": {
+      "events": 156,
+      "zero_timestamp": 156,
+      "zero_duration": 156
+    },
+    "CUDA_OVERHEAD": {
+      "events": 113,
+      "zero_timestamp": 0,
+      "zero_duration": 0
+    },
+    "CUDA_RUNTIME_API": {
+      "events": 49725,
+      "zero_timestamp": 0,
+      "zero_duration": 33421
+    },
+    "CUDA_SYNC": {
+      "events": 332,
+      "zero_timestamp": 0,
+      "zero_duration": 0
+    }
+  },
+  "gpu_timing_validation": "FAIL: every kernel duration is zero; do not use GPU durations for performance analysis"
+}
